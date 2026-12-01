@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: MIT
+//
+// Tajfun: a monophonic two-oscillator synthesizer with a 24 dB low-pass ladder filter, two envelopes with "time"
+// macros and three modulators, after the layout and voice of a classic desktop analog mono synth. Its own page on
+// the SP-16 screen is laid out like a hardware panel.
+#pragma once
+
+#include "canvas.h"
+#include "plugin_base.h"
+#include "tajfun_dsp.h"
+
+#include <sixteen/screen-v1.h>
+
+namespace tpl
+{
+
+// Parameter ids. Never renumber: projects and presets store them. The order is also the order a host without
+// clap.remote-controls pages through six at a time, so each run of six is one encoder page.
+enum TajParam : clap_id
+{
+    // SOUND
+    kWave = 1,
+    kTune2,
+    kCutoff,
+    kReson,
+    kEgLevel,
+    kVolume,
+    // VOICE
+    kOscMix,
+    kFmAmount,
+    kDrift,
+    kGlide,
+    kKeyTrack,
+    kDrive,
+    // AMP EG
+    kAmpA,
+    kAmpD,
+    kAmpS,
+    kAmpR,
+    kAmpVel,
+    kAmpTime,
+    // FILTER EG
+    kFltA,
+    kFltD,
+    kFltS,
+    kFltR,
+    kFltVel,
+    kFltTime,
+    // MOD 1..3, six each, in this order
+    kM1Mode,
+    kM1Rate,
+    kM1Amount,
+    kM1Shape,
+    kM1Dest,
+    kM1Sync,
+    kM2Mode,
+    kM3Mode = kM2Mode + 6,
+    kLastParam = kM3Mode + 5
+};
+constexpr uint32_t kTajParamCount = kLastParam;
+constexpr uint32_t kModFields = 6; // mode, rate, amount, shape, dest, sync
+inline uint32_t tajIndex(clap_id id)
+{
+    return id - 1;
+}
+inline clap_id modParam(int mod, int field)
+{
+    return kM1Mode + mod * kModFields + field;
+}
+enum ModField
+{
+    kMfMode,
+    kMfRate,
+    kMfAmount,
+    kMfShape,
+    kMfDest,
+    kMfSync
+};
+
+constexpr int kWaveModes = 7;
+extern const char* const kWaveNames[kWaveModes];
+constexpr int kModModes = 4;
+extern const char* const kModModeNames[kModModes];
+constexpr int kModDests = 8;
+extern const char* const kModDestNames[kModDests];
+constexpr int kSyncDivisions = 11;
+extern const char* const kSyncNames[kSyncDivisions];
+
+struct TajPreset
+{
+    const char* key;
+    const char* name;
+    struct Value
+    {
+        clap_id id;
+        double v;
+    } values[kTajParamCount]; // only the ones that differ from the defaults; ends with id 0
+};
+extern const TajPreset kTajPresets[];
+extern const uint32_t kTajPresetCount;
+
+class Tajfun;
+
+// The page. Every call on the main thread.
+class TajScreen
+{
+  public:
+    explicit TajScreen(Tajfun& synth) : synth_(synth) {}
+    void open(int width, int height);
+    void close() { endDrag(); }
+    uint32_t paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, uint32_t maxDirty);
+    bool touch(int32_t phase, int32_t x, int32_t y);
+    bool selectorTurn(int32_t delta);
+    bool selectorPush();
+
+    static const sixteen_plugin_screen_t kVersion2;
+    static const sixteen_plugin_screen_v1_t kVersion1;
+
+    enum Page
+    {
+        kPgEnv,
+        kPgVoice,
+        kPgMod1,
+        kPgMod2,
+        kPgMod3,
+        kPages
+    };
+    // The page's elements; each is repainted on its own when what it shows changes.
+    enum Element
+    {
+        kEgLvlKnob,
+        kResonKnob,
+        kCutoffKnob,
+        kWaveSel,
+        kTuneKnob,
+        kVolumeKnob,
+        kAmpTKnob,
+        kFiltTKnob,
+        kEgToggle,
+        kDisplay,
+        kTabs,
+        kSliders,
+        kElements
+    };
+
+  private:
+    struct Slider
+    {
+        clap_id id;
+        const char* label;
+    };
+    int sliders(Slider* out) const; // the sliders of the current page
+    uint64_t signature(Element e) const;
+    void draw(Canvas& c, Element e);
+    void drawKnob(Canvas& c, Element e, clap_id id, const char* label, bool bipolar, uint32_t colour);
+    void beginDrag(clap_id id, int32_t x, int32_t y, bool absolute);
+    void dragTo(int32_t x, int32_t y);
+    void endDrag();
+    void focus(clap_id id);
+    double normal(clap_id id) const;                  // the value as 0..1 of its range
+    void setNormal(clap_id id, double n, PluginBase::Gesture g);
+    int waveAt(int32_t x, int32_t y) const;           // the WAVE segment under a point, or -1
+    Rect sliderTrack(int i, int count) const;
+
+    Tajfun& synth_;
+    int width_ = 0, height_ = 0;
+    Rect rect_[kElements];
+    uint64_t shown_[kElements] = {};
+    bool valid_ = false;
+    Page page_ = kPgEnv;
+    bool editAmp_ = true;       // the ENV page's sliders edit the amp (true) or the filter (false) envelope
+    clap_id focus_ = 0;         // the parameter the display shows; 0: the page's title
+    double lastValues_[kTajParamCount] = {};
+    bool haveLast_ = false;
+    // A drag in progress.
+    clap_id dragId_ = 0;
+    bool dragAbsolute_ = false, dragWave_ = false;
+    int32_t dragY0_ = 0;
+    double dragStart_ = 0;
+};
+
+class Tajfun final : public PluginBase
+{
+  public:
+    explicit Tajfun(const clap_host_t* host);
+    TajScreen& screen() { return screen_; }
+    bool loadPreset(const char* key);
+    bool gate() const { return gate_.load(std::memory_order_relaxed); }
+    float valueOf(TajParam id) const { return static_cast<float>(value(tajIndex(id))); }
+    float valueOf(clap_id id) const { return static_cast<float>(value(tajIndex(id))); }
+    bool paramText(uint32_t index, double value, char* out, uint32_t size) const override;
+
+  protected:
+    bool onActivate(double sampleRate) override;
+    void onReset() override;
+    clap_process_status onProcess(const clap_process_t* p) override;
+    const void* onExtension(const char* id) override;
+    void onParamChanged(uint32_t index, double value) override;
+
+  private:
+    struct Note
+    {
+        int16_t port, channel, key;
+        int32_t noteId;
+        float velocity;
+    };
+    void handle(const clap_event_header_t* e, const clap_output_events_t* out);
+    void noteOn(const clap_event_note_t& n, const clap_output_events_t* out);
+    void noteOff(const clap_event_note_t& n, bool choke, const clap_output_events_t* out);
+    void endNote(const Note& n, uint32_t time, const clap_output_events_t* out);
+    void startNote(const Note& n, bool retrigger);
+    void render(float* left, float* right, uint32_t frames, uint32_t time, const clap_output_events_t* out);
+    void control();       // control-rate update: modulators, pitch, cutoff
+    void updateEnvelopes();
+    void updateStatic();
+    double modCycleSeconds(int m) const;
+
+    // Held notes, oldest first; the last one plays (last-note priority).
+    static constexpr int kStack = 16;
+    Note stack_[kStack];
+    int held_ = 0;
+    Note sounding_{};      // the note the voice plays or releases
+    bool voiceOn_ = false; // the voice sounds (held, releasing or choking)
+    bool choking_ = false;
+    uint32_t noteCount_ = 0;
+
+    // Voice.
+    Osc osc1_, osc2_;
+    Drift drift1_, drift2_;
+    Ladder ladder_;
+    OnePole soften_;
+    AdsrEnv ampEnv_, fltEnv_;
+    Modulator mods_[3];
+    float pitch_ = 60, pitchTarget_ = 60, glideCoef_ = 1; // in semitones (MIDI key)
+    float bend_ = 0;
+    float velocity_ = 1;
+    float step1_ = 0, step2_ = 0, fmIndex_ = 0, mix_ = 0.5f, driveGain_ = 1, modVolume_ = 1;
+    float chokeGain_ = 1, chokeStep_ = 0;
+    uint32_t untilControl_ = 0;
+    float prevIn_ = 0;
+    Ramp cutoff_, reson_, volume_, egLevel_, oscMix_, fm_, drive_;
+    double tempo_ = 120;
+    std::atomic<bool> gate_{false};
+    TajScreen screen_{*this};
+};
+
+} // namespace tpl

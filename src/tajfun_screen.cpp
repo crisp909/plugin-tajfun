@@ -1,0 +1,782 @@
+// SPDX-License-Identifier: MIT
+//
+// Tajfun's page, laid out like a hardware panel. Left, the "analog" part: fixed knobs for the filter, a big WAVE
+// selector with TUNE 2, and the amp. Right, the "digital" part: a display that shows the parameter last touched or
+// turned, page buttons, and five or six sliders whose meaning follows the page (envelopes, voice, modulators).
+//
+// Each knob, the selector, the display, the page buttons and the sliders are separate elements with rectangles that
+// never overlap. render repaints only the elements whose content changed and reports their rectangles (SPEC 9).
+#include "tajfun.h"
+#include "units.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace tpl
+{
+
+namespace
+{
+// The cool palette: lime for the oscillators, sky blue for filter, amp and modulation, on dark graphite.
+constexpr uint32_t kGround = 0xFF0E1216, kPanel = 0xFF22282F, kInk = 0xFFEEF1F3, kDim = 0xFF8C96A0,
+                   kLime = 0xFFC6E05A, kSky = 0xFF6FB6F0, kScreen = 0xFF07090B, kUnlit = 0xFF3A4048,
+                   kWell = 0xFF39414A, kCapRim = 0xFF0E1114, kCap = 0xFFB9C0C6, kCapHi = 0xFFD5DADE,
+                   kPointer = 0xFF15191D, kTrack = 0xFF07090B;
+constexpr int kBaseW = 780, kBaseH = 285;
+
+struct KnobSpec
+{
+    TajScreen::Element e;
+    clap_id id;
+    int cx, cy, r;
+    const char* label;
+    bool bipolar;
+    bool lime;
+    Rect rect;
+};
+// Positions on the 780 x 285 canvas; open() scales them to the canvas the host gives.
+const KnobSpec kKnobs[] = {
+    {TajScreen::kEgLvlKnob, kEgLevel, 66, 46, 30, "EG LVL", true, false, {28, 6, 78, 92}},
+    {TajScreen::kResonKnob, kReson, 52, 160, 28, "RESON", false, false, {14, 124, 80, 86}},
+    {TajScreen::kCutoffKnob, kCutoff, 146, 212, 46, "CUTOFF", false, false, {98, 158, 100, 127}},
+    {TajScreen::kTuneKnob, kTune2, 262, 228, 22, "TUNE 2", false, true, {210, 198, 104, 87}},
+    {TajScreen::kVolumeKnob, kVolume, 428, 46, 30, "VOLUME", false, false, {390, 6, 80, 92}},
+    {TajScreen::kAmpTKnob, kAmpTime, 428, 150, 28, "AMP T", true, false, {390, 114, 80, 84}},
+    {TajScreen::kFiltTKnob, kFltTime, 382, 232, 30, "FILT T", true, false, {330, 198, 96, 87}},
+};
+constexpr int kWaveCx = 252, kWaveCy = 104, kWaveR = 58;
+const Rect kWaveRect = {158, 6, 190, 152};
+const Rect kToggleRect = {430, 200, 52, 70};
+const Rect kDisplayRect = {502, 10, 266, 92};
+const Rect kTabsRect = {502, 110, 266, 28};
+const Rect kSlidersRect = {494, 144, 282, 141};
+const char* const kPageNames[TajScreen::kPages] = {"ENV", "OSC", "MOD1", "MOD2", "MOD3"};
+
+int tw(const char* s, int scale)
+{
+    return static_cast<int>(std::strlen(s)) * 6 * scale - scale;
+}
+void centred(Canvas& c, int cx, int y, const char* s, int scale, uint32_t colour)
+{
+    c.text(cx - tw(s, scale) / 2, y, s, scale, colour);
+}
+
+// An arc of the knob's 270 degrees, from fraction t0 to t1, drawn as short thick segments.
+void arc(Canvas& c, int cx, int cy, int r, double t0, double t1, uint32_t colour, int thickness)
+{
+    const double a0 = M_PI * 0.75, span = M_PI * 1.5;
+    const int n = std::max(2, static_cast<int>((t1 - t0) * 40));
+    for (int i = 0; i < n; ++i)
+    {
+        const double a = a0 + span * (t0 + (t1 - t0) * i / n), b = a0 + span * (t0 + (t1 - t0) * (i + 1) / n);
+        c.line(cx + static_cast<int>(std::lround(r * std::cos(a))), cy + static_cast<int>(std::lround(r * std::sin(a))),
+               cx + static_cast<int>(std::lround(r * std::cos(b))), cy + static_cast<int>(std::lround(r * std::sin(b))),
+               colour, thickness);
+    }
+}
+
+void cap(Canvas& c, int cx, int cy, int r, double v)
+{
+    c.disc(cx, cy, r, kCapRim);
+    c.disc(cx, cy, r - 4, kCap);
+    c.disc(cx - (r - 4) / 4, cy - (r - 4) / 4, (r - 4) / 2, kCapHi);
+    const double a = M_PI * 0.75 + M_PI * 1.5 * v;
+    c.line(cx + static_cast<int>((r - 14) * std::cos(a) * 0.3), cy + static_cast<int>((r - 14) * std::sin(a) * 0.3),
+           cx + static_cast<int>((r - 5) * std::cos(a)), cy + static_cast<int>((r - 5) * std::sin(a)), kPointer, 3);
+}
+
+// The WAVE selector's seven little icons, 26 x 14.
+void waveIcon(Canvas& c, int x, int y, int k, uint32_t col)
+{
+    const int w = 26, h = 14, m = x + w / 2;
+    switch (k)
+    {
+    case 0: // FM
+        for (int i = 0; i < 4; ++i)
+            c.line(x + i * 6, y + (i % 2 ? 0 : h), x + (i + 1) * 6, y + (i % 2 ? h : 0), col, 2);
+        c.line(x + 24, y, x + 26, y + 4, col, 2);
+        break;
+    case 1: // triangle + triangle
+        c.line(x, y + h, x + 6, y, col, 2), c.line(x + 6, y, x + 13, y + h, col, 2);
+        c.line(x + 13, y + h, x + 19, y, col, 2), c.line(x + 19, y, x + 26, y + h, col, 2);
+        break;
+    case 2: // saw + saw
+        c.line(x, y + h, x + 13, y, col, 2), c.line(x + 13, y, x + 13, y + h, col, 2);
+        c.line(x + 13, y + h, x + 26, y, col, 2), c.line(x + 26, y, x + 26, y + h, col, 2);
+        break;
+    case 3: // square + square
+        c.line(x, y + h, x, y, col, 2), c.line(x, y, m, y, col, 2);
+        c.line(m, y, m, y + h, col, 2), c.line(m, y + h, x + w, y + h, col, 2);
+        break;
+    case 4: // square + triangle
+        c.line(x, y + h, x, y, col, 2), c.line(x, y, x + 10, y, col, 2), c.line(x + 10, y, x + 10, y + h, col, 2);
+        c.line(x + 12, y + h, x + 19, y, col, 2), c.line(x + 19, y, x + 26, y + h, col, 2);
+        break;
+    case 5: // square + saw
+        c.line(x, y + h, x, y, col, 2), c.line(x, y, x + 10, y, col, 2), c.line(x + 10, y, x + 10, y + h, col, 2);
+        c.line(x + 13, y + h, x + 26, y, col, 2), c.line(x + 26, y, x + 26, y + h, col, 2);
+        break;
+    default: // saw + triangle
+        c.line(x, y + h, x + 13, y, col, 2), c.line(x + 13, y, x + 13, y + h, col, 2);
+        c.line(x + 13, y + h, x + 19, y, col, 2), c.line(x + 19, y, x + 26, y + h, col, 2);
+        break;
+    }
+}
+
+uint64_t mixHash(uint64_t h, uint64_t v)
+{
+    h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    return h;
+}
+uint64_t mixHash(uint64_t h, double v)
+{
+    uint64_t bits;
+    std::memcpy(&bits, &v, sizeof bits);
+    return mixHash(h, bits);
+}
+
+void upper(char* s)
+{
+    for (; *s; ++s)
+        if (*s >= 'a' && *s <= 'z')
+            *s = static_cast<char>(*s - 'a' + 'A');
+}
+} // namespace
+
+// ---- Layout -----------------------------------------------------------------------------------------------------
+
+void TajScreen::open(int width, int height)
+{
+    width_ = width;
+    height_ = height;
+    // The page is drawn for 780 x 285; a smaller canvas would cut it, so it simply starts at the top left.
+    for (const auto& k : kKnobs)
+        rect_[k.e] = k.rect;
+    rect_[kWaveSel] = kWaveRect;
+    rect_[kEgToggle] = kToggleRect;
+    rect_[kDisplay] = kDisplayRect;
+    rect_[kTabs] = kTabsRect;
+    rect_[kSliders] = kSlidersRect;
+    valid_ = false;
+    endDrag();
+    synth_.screenRendered();
+}
+
+int TajScreen::sliders(Slider* out) const
+{
+    switch (page_)
+    {
+    case kPgEnv:
+    {
+        const clap_id base = editAmp_ ? kAmpA : kFltA;
+        const char* names[5] = {"ATK", "DEC", "SUS", "REL", "VEL"};
+        for (int i = 0; i < 5; ++i)
+            out[i] = {base + static_cast<clap_id>(i), names[i]};
+        return 5;
+    }
+    case kPgVoice:
+        out[0] = {kOscMix, "MIX"};
+        out[1] = {kFmAmount, "FM"};
+        out[2] = {kDrift, "DFT"};
+        out[3] = {kGlide, "GLD"};
+        out[4] = {kKeyTrack, "KEY"};
+        out[5] = {kDrive, "DRV"};
+        return 6;
+    default:
+    {
+        const int m = page_ - kPgMod1;
+        out[0] = {modParam(m, kMfMode), "MODE"};
+        out[1] = {modParam(m, kMfRate), "RATE"};
+        out[2] = {modParam(m, kMfAmount), "AMT"};
+        out[3] = {modParam(m, kMfShape), "SHP"};
+        out[4] = {modParam(m, kMfDest), "DEST"};
+        return 5;
+    }
+    }
+}
+
+Rect TajScreen::sliderTrack(int i, int count) const
+{
+    const Rect& r = rect_[kSliders];
+    const int colW = r.w / count;
+    const int cx = r.x + colW * i + colW / 2;
+    return {cx - 16, r.y + 8, 32, 104}; // the touch column of one slider (the track is its middle)
+}
+
+double TajScreen::normal(clap_id id) const
+{
+    const ParamInfo& p = synth_.param(tajIndex(id));
+    return (synth_.value(tajIndex(id)) - p.min) / (p.max - p.min);
+}
+
+void TajScreen::setNormal(clap_id id, double n, PluginBase::Gesture g)
+{
+    const ParamInfo& p = synth_.param(tajIndex(id));
+    n = std::clamp(n, 0.0, 1.0);
+    double v = p.min + n * (p.max - p.min);
+    if (p.flags & CLAP_PARAM_IS_STEPPED)
+        v = std::round(v);
+    synth_.editFromScreen(tajIndex(id), v, g);
+}
+
+void TajScreen::focus(clap_id id)
+{
+    focus_ = id;
+}
+
+// ---- What each element shows ------------------------------------------------------------------------------------
+
+uint64_t TajScreen::signature(Element e) const
+{
+    uint64_t h = 1469598103934665603ull + static_cast<uint64_t>(e);
+    auto val = [&](clap_id id) { h = mixHash(h, synth_.value(tajIndex(id))); };
+    for (const auto& k : kKnobs)
+        if (k.e == e)
+        {
+            val(k.id);
+            return mixHash(h, static_cast<uint64_t>(dragId_ == k.id));
+        }
+    switch (e)
+    {
+    case kWaveSel:
+        val(kWave);
+        return mixHash(h, static_cast<uint64_t>(dragWave_));
+    case kEgToggle:
+        return mixHash(h, static_cast<uint64_t>(editAmp_));
+    case kTabs:
+        return mixHash(h, static_cast<uint64_t>(page_));
+    case kDisplay:
+    {
+        h = mixHash(h, static_cast<uint64_t>(page_ * 4 + editAmp_ * 2 + synth_.gate()));
+        h = mixHash(h, static_cast<uint64_t>(focus_));
+        if (focus_)
+            val(focus_);
+        if (page_ >= kPgMod1)
+            for (int f = 0; f < static_cast<int>(kModFields); ++f)
+                val(modParam(page_ - kPgMod1, f));
+        if (page_ == kPgEnv)
+            for (clap_id id = editAmp_ ? kAmpA : kFltA, k = 0; k < 6; ++k)
+                val(id + k);
+        return h;
+    }
+    case kSliders:
+    {
+        Slider s[6];
+        const int n = sliders(s);
+        h = mixHash(h, static_cast<uint64_t>(page_ * 2 + editAmp_));
+        for (int i = 0; i < n; ++i)
+            val(s[i].id);
+        return mixHash(h, static_cast<uint64_t>(dragId_));
+    }
+    default:
+        return h;
+    }
+}
+
+// ---- Painting ---------------------------------------------------------------------------------------------------
+
+uint32_t TajScreen::paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, uint32_t maxDirty)
+{
+    synth_.screenRendered();
+    if (maxDirty == 0)
+    {
+        if (full)
+            valid_ = false;
+        return 0;
+    }
+    if (c.width() != width_ || c.height() != height_)
+        open(c.width(), c.height());
+
+    // A parameter that changed from outside (an encoder, automation, a preset) is shown in the display.
+    int changed = 0;
+    clap_id first = 0;
+    for (uint32_t i = 0; i < kTajParamCount; ++i)
+    {
+        const double v = synth_.value(i);
+        if (haveLast_ && v != lastValues_[i])
+        {
+            if (! changed++)
+                first = synth_.param(i).id;
+        }
+        lastValues_[i] = v;
+    }
+    if (haveLast_ && changed > 0 && ! dragId_ && ! dragWave_)
+        focus_ = changed <= 2 ? first : 0;
+    haveLast_ = true;
+
+    full = full || ! valid_;
+    if (full)
+    {
+        c.setClip({0, 0, c.width(), c.height()});
+        c.fill({0, 0, c.width(), c.height()}, kGround);
+        c.fill({0, 0, 486, kBaseH}, kPanel);
+        c.fill({490, 0, kBaseW - 490, kBaseH}, kPanel);
+    }
+    Rect painted[kElements];
+    uint32_t count = 0;
+    for (int i = 0; i < kElements; ++i)
+    {
+        const auto e = static_cast<Element>(i);
+        const uint64_t sig = signature(e);
+        if (! full && sig == shown_[i])
+            continue;
+        const Rect r = rect_[i].intersect({0, 0, c.width(), c.height()});
+        shown_[i] = sig;
+        if (r.empty())
+            continue;
+        c.setClip(r);
+        draw(c, e);
+        painted[count++] = r;
+    }
+    valid_ = true;
+
+    auto out = [](const Rect& r) {
+        return sixteen_screen_rect_t{static_cast<int16_t>(r.x), static_cast<int16_t>(r.y),
+                                     static_cast<uint16_t>(r.w), static_cast<uint16_t>(r.h)};
+    };
+    if (full)
+    {
+        dirty[0] = out({0, 0, c.width(), c.height()});
+        return 1;
+    }
+    if (count > maxDirty)
+    {
+        Rect all;
+        for (uint32_t i = 0; i < count; ++i)
+            all = all.unite(painted[i]);
+        dirty[0] = out(all);
+        return 1;
+    }
+    for (uint32_t i = 0; i < count; ++i)
+        dirty[i] = out(painted[i]);
+    return count;
+}
+
+void TajScreen::drawKnob(Canvas& c, Element e, clap_id id, const char* label, bool bipolar, uint32_t colour)
+{
+    for (const auto& k : kKnobs)
+    {
+        if (k.e != e)
+            continue;
+        const double v = normal(id);
+        const int ring = k.r;
+        arc(c, k.cx, k.cy, ring, 0, 1, kUnlit, 7);
+        if (bipolar)
+            arc(c, k.cx, k.cy, ring, std::min(v, 0.5), std::max(v, 0.5), colour, 7);
+        else if (v > 0.001)
+            arc(c, k.cx, k.cy, ring, 0, v, colour, 7);
+        cap(c, k.cx, k.cy, ring - 8, v);
+        if (dragId_ == id)
+            c.outline({k.cx - ring - 6, k.cy - ring - 6, 2 * ring + 12, 2 * ring + 12}, kWell, 1);
+        centred(c, k.cx, k.cy + ring + 5, label, 2, colour);
+    }
+}
+
+void TajScreen::draw(Canvas& c, Element e)
+{
+    const Rect r = rect_[e];
+    c.fill(r, kPanel);
+    char a[96], b[48];
+    auto text = [&](clap_id id, char* out, uint32_t size) {
+        const uint32_t i = tajIndex(id);
+        const double v = synth_.value(i);
+        if (! synth_.paramText(i, v, out, size))
+        {
+            const ParamInfo& p = synth_.param(i);
+            if (p.toText)
+                p.toText(v, out, size);
+            else
+                std::snprintf(out, size, "%g", v);
+        }
+        upper(out);
+    };
+    for (const auto& k : kKnobs)
+        if (k.e == e)
+        {
+            drawKnob(c, e, k.id, k.label, k.bipolar, k.lime ? kLime : kSky);
+            return;
+        }
+    switch (e)
+    {
+    case kWaveSel:
+    {
+        const int sel = static_cast<int>(synth_.value(tajIndex(kWave)) + 0.5);
+        for (int i = 0; i < kWaveModes; ++i)
+        {
+            const double t0 = static_cast<double>(i) / kWaveModes + 0.012, t1 = static_cast<double>(i + 1) / kWaveModes - 0.012;
+            arc(c, kWaveCx, kWaveCy, kWaveR, t0, t1, i == sel ? kLime : kWell, 12);
+            arc(c, kWaveCx, kWaveCy, kWaveR - 5, t0, t1, i == sel ? kLime : kWell, 4);
+            const double ang = M_PI * 0.75 + M_PI * 1.5 * (i + 0.5) / kWaveModes;
+            waveIcon(c, kWaveCx + static_cast<int>((kWaveR + 24) * std::cos(ang)) - 13,
+                     kWaveCy + static_cast<int>((kWaveR + 22) * std::sin(ang)) - 7, i, i == sel ? kLime : kDim);
+        }
+        c.disc(kWaveCx, kWaveCy, kWaveR - 14, kCapRim);
+        c.disc(kWaveCx, kWaveCy, kWaveR - 19, kCap);
+        c.disc(kWaveCx - 8, kWaveCy - 8, (kWaveR - 19) / 2, kCapHi);
+        const double ang = M_PI * 0.75 + M_PI * 1.5 * (sel + 0.5) / kWaveModes;
+        c.line(kWaveCx + static_cast<int>(10 * std::cos(ang)), kWaveCy + static_cast<int>(10 * std::sin(ang)),
+               kWaveCx + static_cast<int>((kWaveR - 21) * std::cos(ang)),
+               kWaveCy + static_cast<int>((kWaveR - 21) * std::sin(ang)), kPointer, 4);
+        centred(c, kWaveCx, kWaveCy + kWaveR - 18, "WAVE", 2, kLime);
+        break;
+    }
+    case kEgToggle:
+    {
+        c.disc(r.x + 10, r.y + 16, 7, editAmp_ ? kUnlit : kSky);
+        c.text(r.x + 24, r.y + 10, "F", 2, editAmp_ ? kDim : kInk);
+        c.disc(r.x + 10, r.y + 44, 7, editAmp_ ? kSky : kUnlit);
+        c.text(r.x + 24, r.y + 38, "A", 2, editAmp_ ? kInk : kDim);
+        break;
+    }
+    case kDisplay:
+    {
+        c.fill(r, kScreen);
+        c.fill({r.x, r.y, r.w, 6}, kLime);
+        c.fill({r.x, r.y + r.h - 6, r.w, 6}, kLime);
+        const bool modPage = page_ >= kPgMod1;
+        const int m = page_ - kPgMod1;
+        const bool focusOnPage = modPage && focus_ >= modParam(m, 0) && focus_ <= modParam(m, kMfSync);
+        if (focus_ && ! focusOnPage)
+        {
+            std::snprintf(a, sizeof a, "%s", synth_.param(tajIndex(focus_)).name);
+            upper(a);
+            c.text(r.x + 12, r.y + 18, a, 2, kDim);
+            text(focus_, b, sizeof b);
+            c.text(r.x + 12, r.y + 44, b, 3, kInk);
+        }
+        else if (modPage)
+        {
+            char rate[24], dest[24], amt[24];
+            text(modParam(m, kMfRate), rate, sizeof rate);
+            text(modParam(m, kMfDest), dest, sizeof dest);
+            text(modParam(m, kMfAmount), amt, sizeof amt);
+            text(modParam(m, kMfMode), b, sizeof b);
+            std::snprintf(a, sizeof a, "MOD %d  %s  %s", m + 1, b, rate);
+            c.text(r.x + 12, r.y + 18, a, 2, kDim);
+            if (char* pc = std::strstr(amt, " %"))
+                *pc = 0; // the display is narrow: "+45" reads as a percentage here
+            std::snprintf(a, sizeof a, ">%s %s", dest, amt);
+            c.text(r.x + 12, r.y + 44, a, 3, kInk);
+            // SYNC / FREE: tap to switch (only meaningful outside ENV mode).
+            const bool sync = synth_.value(tajIndex(modParam(m, kMfSync))) >= 0.5;
+            const Rect chip = {r.x + r.w - 66, r.y + 14, 56, 20};
+            c.fill(chip, sync ? kLime : kUnlit);
+            centred(c, chip.x + chip.w / 2, chip.y + 3, sync ? "SYNC" : "FREE", 2, sync ? kScreen : kDim);
+        }
+        else
+        {
+            c.text(r.x + 12, r.y + 18, page_ == kPgEnv ? (editAmp_ ? "AMP EG" : "FILTER EG") : "VOICE", 2, kDim);
+            if (page_ == kPgEnv)
+            {
+                // The envelope's shape, as wide as its times on a log scale.
+                const clap_id base = editAmp_ ? kAmpA : kFltA;
+                auto w = [&](clap_id id) { return 8 + static_cast<int>(synth_.value(tajIndex(id)) * 60); };
+                const int x0 = r.x + 12, bottom = r.y + r.h - 14, top = r.y + 40;
+                const int s = bottom - static_cast<int>(synth_.value(tajIndex(base + 2)) * (bottom - top));
+                const int x1 = x0 + w(base), x2 = x1 + w(base + 1), x3 = x2 + 50, x4 = x3 + w(base + 3);
+                c.line(x0, bottom, x1, top, kSky, 3);
+                c.line(x1, top, x2, s, kSky, 3);
+                c.line(x2, s, x3, s, kSky, 3);
+                c.line(x3, s, x4, bottom, kSky, 3);
+            }
+            else
+            {
+                text(kWave, b, sizeof b);
+                c.text(r.x + 12, r.y + 44, b, 3, kInk);
+            }
+        }
+        if (synth_.gate())
+            c.disc(r.x + r.w - 14, r.y + r.h - 20, 5, kLime); // a note is held
+        break;
+    }
+    case kTabs:
+    {
+        for (int i = 0; i < kPages; ++i)
+        {
+            const Rect t = {r.x + i * 54, r.y, 50, r.h};
+            const bool on = i == page_;
+            c.fill(t, on ? kLime : kUnlit);
+            const int scale = tw(kPageNames[i], 2) > t.w - 4 ? 1 : 2;
+            centred(c, t.x + t.w / 2, t.y + (t.h - 7 * scale) / 2, kPageNames[i], scale, on ? kScreen : kDim);
+        }
+        break;
+    }
+    case kSliders:
+    {
+        Slider s[6];
+        const int n = sliders(s);
+        for (int i = 0; i < n; ++i)
+        {
+            const Rect col = sliderTrack(i, n);
+            const int cx = col.x + col.w / 2, top = col.y + 2, h = 100;
+            const double v = normal(s[i].id);
+            const bool lit = dragId_ == s[i].id || focus_ == s[i].id;
+            c.fill({cx - 3, top, 6, h}, kTrack);
+            const ParamInfo& p = synth_.param(tajIndex(s[i].id));
+            if (p.min < 0) // bipolar: the ladder grows from the middle
+            {
+                const int mid = top + h / 2, y = top + h - static_cast<int>(h * v);
+                for (int yy = std::min(mid, y); yy <= std::max(mid, y); yy += 6)
+                    c.fill({cx - 15, yy, 30, 2}, lit ? kSky : kUnlit);
+            }
+            else
+                for (int yy = top + h - 4; yy > top + h - static_cast<int>(h * v); yy -= 6)
+                    c.fill({cx - 15, yy, 30, 2}, lit ? kSky : kUnlit);
+            const int ky = top + h - static_cast<int>(h * v);
+            c.fill({cx - 13, ky - 8, 26, 16}, kCapRim);
+            c.fill({cx - 13, ky - 1, 26, 3}, kInk);
+            centred(c, cx, top + h + 12, s[i].label, 2, lit ? kSky : kDim);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+// ---- Input ------------------------------------------------------------------------------------------------------
+
+int TajScreen::waveAt(int32_t x, int32_t y) const
+{
+    const double dx = x - kWaveCx, dy = y - kWaveCy;
+    const double d = std::sqrt(dx * dx + dy * dy);
+    if (d > kWaveR + 40)
+        return -1;
+    double ang = std::atan2(dy, dx) - M_PI * 0.75; // 0 at the selector's start
+    while (ang < 0)
+        ang += 2 * M_PI;
+    const double t = ang / (M_PI * 1.5);
+    if (t > 1.0)
+        return t < 1.165 ? kWaveModes - 1 : 0; // the gap at the bottom: the nearest end
+    return std::clamp(static_cast<int>(t * kWaveModes), 0, kWaveModes - 1);
+}
+
+void TajScreen::beginDrag(clap_id id, int32_t x, int32_t y, bool absolute)
+{
+    dragId_ = id;
+    dragAbsolute_ = absolute;
+    dragY0_ = y;
+    dragStart_ = normal(id);
+    focus(id);
+    if (absolute)
+    {
+        Slider s[6];
+        const int n = sliders(s);
+        for (int i = 0; i < n; ++i)
+            if (s[i].id == id)
+            {
+                const Rect col = sliderTrack(i, n);
+                const double v = 1.0 - double(y - col.y - 2) / 100.0;
+                setNormal(id, v, PluginBase::Gesture::Begin);
+                return;
+            }
+    }
+    setNormal(id, dragStart_, PluginBase::Gesture::Begin);
+}
+
+void TajScreen::dragTo(int32_t x, int32_t y)
+{
+    if (dragWave_)
+    {
+        const int w = waveAt(x, y);
+        if (w >= 0)
+            synth_.editFromScreen(tajIndex(kWave), w, PluginBase::Gesture::None);
+        return;
+    }
+    if (! dragId_)
+        return;
+    if (dragAbsolute_)
+    {
+        Slider s[6];
+        const int n = sliders(s);
+        for (int i = 0; i < n; ++i)
+            if (s[i].id == dragId_)
+                setNormal(dragId_, 1.0 - double(y - sliderTrack(i, n).y - 2) / 100.0, PluginBase::Gesture::None);
+        return;
+    }
+    // A knob: up turns it up, 160 pixels for the whole range.
+    setNormal(dragId_, dragStart_ + double(dragY0_ - y) / 160.0, PluginBase::Gesture::None);
+}
+
+void TajScreen::endDrag()
+{
+    if (dragWave_)
+    {
+        dragWave_ = false;
+        synth_.editFromScreen(tajIndex(kWave), synth_.value(tajIndex(kWave)), PluginBase::Gesture::End);
+    }
+    if (dragId_)
+    {
+        const clap_id id = dragId_;
+        dragId_ = 0;
+        synth_.editFromScreen(tajIndex(id), synth_.value(tajIndex(id)), PluginBase::Gesture::End);
+    }
+}
+
+bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
+{
+    using G = PluginBase::Gesture;
+    if (phase == SIXTEEN_TOUCH_MOVE)
+    {
+        if (! dragId_ && ! dragWave_)
+            return false;
+        dragTo(x, y);
+        return true;
+    }
+    if (phase == SIXTEEN_TOUCH_UP)
+    {
+        if (! dragId_ && ! dragWave_)
+            return false;
+        dragTo(x, y);
+        endDrag();
+        return true;
+    }
+    if (phase != SIXTEEN_TOUCH_DOWN)
+        return false;
+    endDrag(); // a lost UP: end the old drag first
+
+    for (const auto& k : kKnobs)
+        if (rect_[k.e].contains(x, y))
+        {
+            beginDrag(k.id, x, y, false);
+            return true;
+        }
+    if (rect_[kWaveSel].contains(x, y))
+    {
+        const int w = waveAt(x, y);
+        if (w < 0)
+            return false;
+        dragWave_ = true;
+        focus(kWave);
+        synth_.editFromScreen(tajIndex(kWave), w, G::Begin);
+        return true;
+    }
+    if (rect_[kEgToggle].contains(x, y))
+    {
+        editAmp_ = ! editAmp_;
+        page_ = kPgEnv;
+        focus_ = 0;
+        return true;
+    }
+    if (rect_[kTabs].contains(x, y))
+    {
+        const int i = std::clamp((x - rect_[kTabs].x) / 54, 0, kPages - 1);
+        page_ = static_cast<Page>(i);
+        focus_ = 0;
+        return true;
+    }
+    if (rect_[kDisplay].contains(x, y) && page_ >= kPgMod1)
+    {
+        const Rect& r = rect_[kDisplay];
+        if (x >= r.x + r.w - 76 && y < r.y + 44)
+        {
+            const clap_id id = modParam(page_ - kPgMod1, kMfSync);
+            synth_.editFromScreen(tajIndex(id), synth_.value(tajIndex(id)) >= 0.5 ? 0 : 1, G::Single);
+            focus_ = 0;
+            return true;
+        }
+        return false;
+    }
+    if (rect_[kSliders].contains(x, y))
+    {
+        Slider s[6];
+        const int n = sliders(s);
+        const int colW = rect_[kSliders].w / n;
+        const int i = std::clamp((x - rect_[kSliders].x) / colW, 0, n - 1);
+        beginDrag(s[i].id, x, y, true);
+        return true;
+    }
+    return false;
+}
+
+bool TajScreen::selectorTurn(int32_t delta)
+{
+    // The big knob turns WAVE, like the selector on the panel.
+    const uint32_t i = tajIndex(kWave);
+    const double now = synth_.value(i);
+    const double next = std::clamp(now + (delta > 0 ? 1 : delta < 0 ? -1 : 0), 0.0, double(kWaveModes - 1));
+    if (next == now)
+        return false;
+    focus(kWave);
+    synth_.editFromScreen(i, next, PluginBase::Gesture::Single);
+    return true;
+}
+
+bool TajScreen::selectorPush()
+{
+    page_ = static_cast<Page>((page_ + 1) % kPages); // the push steps through the pages
+    focus_ = 0;
+    return true;
+}
+
+// ---- The two versions of the extension --------------------------------------------------------------------------
+
+namespace
+{
+TajScreen& screenOf(const void* plugin)
+{
+    return static_cast<Tajfun*>(PluginBase::from(plugin))->screen();
+}
+bool preferredSize(const void*, uint16_t* w, uint16_t* h)
+{
+    *w = kBaseW;
+    *h = kBaseH;
+    return true;
+}
+void open2(const void* p, uint16_t w, uint16_t h)
+{
+    screenOf(p).open(w, h);
+}
+void close2(const void* p)
+{
+    screenOf(p).close();
+}
+uint32_t render2(const void* p, const sixteen_screen_surface_t* s, bool full, sixteen_screen_rect_t* dirty,
+                 uint32_t max)
+{
+    Canvas c(s->pixels, s->width, s->height, s->stride);
+    return screenOf(p).paint(c, full, dirty, max);
+}
+bool touch2(const void* p, int32_t phase, int32_t x, int32_t y)
+{
+    return screenOf(p).touch(phase, x, y);
+}
+bool turn2(const void* p, int32_t delta)
+{
+    return screenOf(p).selectorTurn(delta);
+}
+bool push2(const void* p)
+{
+    return screenOf(p).selectorPush();
+}
+void open1(const void* p)
+{
+    screenOf(p).open(SIXTEEN_SCREEN_V1_WIDTH, SIXTEEN_SCREEN_V1_HEIGHT);
+}
+bool render1(const void* p, const sixteen_screen_surface_v1_t* s, bool full)
+{
+    Canvas c(s->pixels, s->width, s->height, s->stride);
+    sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
+    return screenOf(p).paint(c, full, dirty, SIXTEEN_SCREEN_MAX_DIRTY) > 0;
+}
+bool push1(const void* p)
+{
+    return screenOf(p).selectorPush();
+}
+} // namespace
+
+const sixteen_plugin_screen_t TajScreen::kVersion2 = {sizeof(sixteen_plugin_screen_t),
+                                                      SIXTEEN_SCREEN_VERSION,
+                                                      preferredSize,
+                                                      open2,
+                                                      close2,
+                                                      render2,
+                                                      touch2,
+                                                      turn2,
+                                                      push2};
+
+const sixteen_plugin_screen_v1_t TajScreen::kVersion1 = {open1, close2, render1, touch2, turn2, push1, nullptr};
+
+} // namespace tpl
