@@ -14,7 +14,51 @@ namespace tpl
 
 const char* const kWaveNames[kWaveModes] = {"FM", "TRI+TRI", "SAW+SAW", "SQR+SQR", "SQR+TRI", "SQR+SAW", "SAW+TRI"};
 const char* const kModModeNames[kModModes] = {"LFO", "ENV", "RND", "STEP"};
-const char* const kModDestNames[kModDests] = {"PITCH", "CUTOFF", "RESON", "FM", "TUNE 2", "OSC MIX", "VOLUME", "DRIVE"};
+const char* const kModDestNames[kModDests] = {"PITCH",  "CUTOFF",  "RESON",   "FM",      "TUNE 2", "OSC MIX",
+                                              "VOLUME", "DRIVE",   "FX1 MIX", "FX2 MIX", "FX3 MIX", "HPF"};
+const char* const kFx1Names[kFx1Types] = {"HARD CLIP", "FOLDBACK", "S-CURVE", "TRI CLIP", "SHRED", "BIT CRUSH"};
+const char* const kFx2Names[kFx2Types] = {"CHORUS", "ENSEMBLE", "FLANGER", "PHASER", "PITCH"};
+const char* const kFx3Names[kFx3Types] = {"DELAY", "PING PONG", "LARGE VERB", "SOFT VERB", "CLOUD"};
+
+// Each FX2 / FX3 algorithm's four parameters: names and which are bipolar.
+namespace
+{
+const char* const kFx2Labels[kFx2Types][4] = {{"DPT", "SPD", "WID", "FDB"}, {"DPT", "SPD", "WID", "FDB"},
+                                              {"DPT", "SPD", "WID", "FDB"}, {"SPD", "WID", "FDB", "-"},
+                                              {"SL", "SR", "DMP", "FDB"}};
+const bool kFx2Bipolar[kFx2Types][4] = {{0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1}, {1, 0, 0, 0}, {1, 1, 1, 0}};
+const char* const kFx3Labels[kFx3Types][4] = {{"L", "R", "DMP", "FDB"}, {"TIME", "-", "DMP", "FDB"},
+                                              {"PRE", "SIZE", "DMP", "FDB"}, {"PRE", "SIZE", "DMP", "FDB"},
+                                              {"TUNE", "SIZE", "GRN", "FDB"}};
+const bool kFx3Bipolar[kFx3Types][4] = {{0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}};
+constexpr double kDelayBeats[kSyncDivisions] = {0.125, 1.0 / 6, 0.25, 1.0 / 3, 0.375, 0.5, 2.0 / 3, 0.75, 1, 1.5, 2};
+const char* const kDelayNames[kSyncDivisions] = {"1/32", "1/16T", "1/16", "1/8T", "3/32", "1/8",
+                                                 "1/4T", "3/16",  "1/4",  "3/8",  "1/2"};
+} // namespace
+
+const char* fxLabel(clap_id id, int type)
+{
+    if (id >= kFx2P1 && id <= kFx2P4)
+        return kFx2Labels[std::clamp(type, 0, kFx2Types - 1)][id - kFx2P1];
+    if (id >= kFx3P1 && id <= kFx3P4)
+        return kFx3Labels[std::clamp(type, 0, kFx3Types - 1)][id - kFx3P1];
+    switch (id)
+    {
+    case kFx1Cut: return "CUT";
+    case kFx1Gain: return type == kCrusher ? "RATE" : "GAIN";
+    case kFx1Level: return type == kCrusher ? "BITS" : "LVL";
+    default: return "MIX";
+    }
+}
+
+bool fxBipolar(clap_id id, int type)
+{
+    if (id >= kFx2P1 && id <= kFx2P4)
+        return kFx2Bipolar[std::clamp(type, 0, kFx2Types - 1)][id - kFx2P1];
+    if (id >= kFx3P1 && id <= kFx3P4)
+        return kFx3Bipolar[std::clamp(type, 0, kFx3Types - 1)][id - kFx3P1];
+    return false;
+}
 const char* const kSyncNames[kSyncDivisions] = {"4 BARS", "2 BARS", "1 BAR", "1/2",  "1/4", "1/4T",
                                                 "1/8",    "1/8T",   "1/16",  "1/16T", "1/32"};
 
@@ -99,6 +143,14 @@ bool destFromText(const char* t, double* out) { return enumFromText(kModDestName
 const char* const kSyncWords[2] = {"Free", "Sync"};
 void syncText(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s", kSyncWords[stepped(v, 2)]); }
 bool syncFromText(const char* t, double* out) { return enumFromText(kSyncWords, t, out); }
+void fx1Text(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s", kFx1Names[stepped(v, kFx1Types)]); }
+bool fx1FromText(const char* t, double* out) { return enumFromText(kFx1Names, t, out); }
+void fx2Text(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s", kFx2Names[stepped(v, kFx2Types)]); }
+bool fx2FromText(const char* t, double* out) { return enumFromText(kFx2Names, t, out); }
+void fx3Text(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s", kFx3Names[stepped(v, kFx3Types)]); }
+bool fx3FromText(const char* t, double* out) { return enumFromText(kFx3Names, t, out); }
+double delaySeconds(double v) { return 0.01 * std::pow(100.0, v); } // 10 ms .. 1 s
+int delayIndex(double v) { return std::clamp(static_cast<int>(v * (kSyncDivisions - 1) + 0.5), 0, kSyncDivisions - 1); }
 
 constexpr uint32_t kAuto = CLAP_PARAM_IS_AUTOMATABLE;
 constexpr uint32_t kEnum = kAuto | CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM;
@@ -145,6 +197,25 @@ const ParamInfo kTajParams[kTajParamCount] = {
     TAJ_MOD_PARAMS(1, 0, 1),
     TAJ_MOD_PARAMS(2, 1, 3),
     TAJ_MOD_PARAMS(3, 2, 0),
+
+    {kFx1Type, "FX1 type", 0, kFx1Types - 1, kSCurve, kEnum, fx1Text, fx1FromText},
+    {kFx1Cut, "FX1 high-pass", 0, 1, 0, kAuto, percentText, percentFromText},
+    {kFx1Gain, "FX1 gain", 0, 1, 0.3, kAuto, percentText, percentFromText},
+    {kFx1Level, "FX1 level", 0, 1, 0.7, kAuto, percentText, percentFromText},
+    {kFx1Mix, "FX1 mix", 0, 1, 0, kAuto, percentText, percentFromText},
+    {kFx2Type, "FX2 type", 0, kFx2Types - 1, kChorus, kEnum, fx2Text, fx2FromText},
+    {kFx2P1, "FX2 param 1", 0, 1, 0.5, kAuto, percentText, percentFromText},
+    {kFx2P2, "FX2 param 2", 0, 1, 0.3, kAuto, percentText, percentFromText},
+    {kFx2P3, "FX2 param 3", 0, 1, 0.7, kAuto, percentText, percentFromText},
+    {kFx2P4, "FX2 param 4", 0, 1, 0.5, kAuto, percentText, percentFromText},
+    {kFx2Mix, "FX2 mix", 0, 1, 0, kAuto, percentText, percentFromText},
+    {kFx3Type, "FX3 type", 0, kFx3Types - 1, kDelay, kEnum, fx3Text, fx3FromText},
+    {kFx3P1, "FX3 param 1", 0, 1, 0.6, kAuto, percentText, percentFromText},
+    {kFx3P2, "FX3 param 2", 0, 1, 0.5, kAuto, percentText, percentFromText},
+    {kFx3P3, "FX3 param 3", 0, 1, 0.5, kAuto, percentText, percentFromText},
+    {kFx3P4, "FX3 param 4", 0, 1, 0.4, kAuto, percentText, percentFromText},
+    {kFx3Mix, "FX3 mix", 0, 1, 0, kAuto, percentText, percentFromText},
+    {kFx3Sync, "FX3 sync", 0, 1, 1, kEnum, syncText, syncFromText},
 };
 
 constexpr clap_id kNone = CLAP_INVALID_ID;
@@ -160,6 +231,9 @@ const RemotePage kTajPages[] = {
     TAJ_MOD_PAGE(1),
     TAJ_MOD_PAGE(2),
     TAJ_MOD_PAGE(3),
+    {"FX1", {kFx1Type, kFx1Cut, kFx1Gain, kFx1Level, kFx1Mix, kNone, kNone, kNone}},
+    {"FX2", {kFx2Type, kFx2P1, kFx2P2, kFx2P3, kFx2P4, kFx2Mix, kNone, kNone}},
+    {"FX3", {kFx3Type, kFx3P1, kFx3P2, kFx3P3, kFx3P4, kFx3Mix, kFx3Sync, kNone}},
 };
 
 const char* const kTajFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER,
@@ -167,7 +241,7 @@ const char* const kTajFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_
 } // namespace
 
 const clap_plugin_descriptor_t kTajDescriptor = {
-    CLAP_VERSION_INIT, "org.example.tajfun", "Tajfun", "Example", "", "", "", "0.1.3",
+    CLAP_VERSION_INIT, "org.example.tajfun", "Tajfun", "Example", "", "", "", "0.2.0",
     "A two-oscillator analog-style mono synth with a ladder filter and three modulators", kTajFeatures};
 
 namespace
@@ -189,7 +263,9 @@ const clap_plugin_t* createTajfun(const clap_host_t* host)
 bool Tajfun::paramText(uint32_t index, double v, char* out, uint32_t size) const
 {
     const clap_id id = param(index).id;
-    if (id < kM1Mode || id > kLastParam)
+    if (id >= kFx1Type)
+        return fxText(id, v, out, size);
+    if (id < kM1Mode)
         return false;
     const int m = (id - kM1Mode) / kModFields, field = (id - kM1Mode) % kModFields;
     const int mode = stepped(valueOf(modParam(m, kMfMode)), kModModes);
@@ -238,6 +314,111 @@ bool Tajfun::paramText(uint32_t index, double v, char* out, uint32_t size) const
     return false;
 }
 
+bool Tajfun::fxText(clap_id id, double v, char* out, uint32_t size) const
+{
+    const auto bipolar = [&](double x) { return x * 2 - 1; };
+    switch (id)
+    {
+    case kFx1Cut:
+        if (v <= 0.001)
+            std::snprintf(out, size, "Off");
+        else
+            units::hzText(v, out, size);
+        return true;
+    case kFx1Gain:
+        if (stepped(valueOf(kFx1Type), kFx1Types) == kCrusher)
+            std::snprintf(out, size, "%.1f kHz", sampleRate_ * std::exp2(-v * 7.0) / 1000.0);
+        else
+            std::snprintf(out, size, "+%.0f dB", v * 36);
+        return true;
+    case kFx1Level:
+        if (stepped(valueOf(kFx1Type), kFx1Types) == kCrusher)
+            std::snprintf(out, size, "%.0f bits", 1 + std::round(v * 15));
+        else
+            percentText(v, out, size);
+        return true;
+    case kFx2P1:
+    case kFx2P2:
+    case kFx2P3:
+    case kFx2P4:
+    {
+        const int t = stepped(valueOf(kFx2Type), kFx2Types);
+        const char* l = fxLabel(id, t);
+        if (! std::strcmp(l, "-"))
+            std::snprintf(out, size, "-");
+        else if (! std::strcmp(l, "SPD") && t == kPhaser)
+        {
+            const double b = bipolar(v);
+            std::snprintf(out, size, "%+.2f Hz", std::fabs(b) < 0.02 ? 0.0 : (b > 0 ? 1 : -1) * 0.03 * std::exp2(std::fabs(b) * 8));
+        }
+        else if (! std::strcmp(l, "SPD"))
+            std::snprintf(out, size, "%.2f Hz", (t == kFlanger ? 0.02 : 0.05) * std::exp2(v * 8));
+        else if (! std::strcmp(l, "SL") || ! std::strcmp(l, "SR"))
+            std::snprintf(out, size, "%+.0f st", std::round(bipolar(v) * 12));
+        else if (! std::strcmp(l, "DMP"))
+        {
+            const double b = bipolar(v);
+            if (std::fabs(b) < 0.02)
+                std::snprintf(out, size, "Off");
+            else
+                std::snprintf(out, size, "%s %.0f %%", b < 0 ? "LP" : "HP", std::fabs(b) * 100);
+        }
+        else if (fxBipolar(id, t))
+            bipolarText(bipolar(v), out, size);
+        else
+            percentText(v, out, size);
+        return true;
+    }
+    case kFx3P1:
+    case kFx3P2:
+    case kFx3P3:
+    case kFx3P4:
+    {
+        const int t = stepped(valueOf(kFx3Type), kFx3Types);
+        const char* l = fxLabel(id, t);
+        const bool sync = valueOf(kFx3Sync) >= 0.5f;
+        if (! std::strcmp(l, "-"))
+            std::snprintf(out, size, "-");
+        else if (! std::strcmp(l, "L") || ! std::strcmp(l, "R") || ! std::strcmp(l, "TIME"))
+        {
+            if (sync)
+                std::snprintf(out, size, "%s", kDelayNames[delayIndex(v)]);
+            else
+                secondsText(delaySeconds(v), out, size);
+        }
+        else if (! std::strcmp(l, "DMP"))
+        {
+            const double b = bipolar(v);
+            if (std::fabs(b) < 0.02)
+                std::snprintf(out, size, "Off");
+            else
+                std::snprintf(out, size, "%s %.0f %%", b < 0 ? "LP" : "HP", std::fabs(b) * 100);
+        }
+        else if (! std::strcmp(l, "PRE"))
+            std::snprintf(out, size, "%.0f ms", v * 250);
+        else if (! std::strcmp(l, "FDB") && (t == kLargeVerb || t == kSoftVerb))
+            std::snprintf(out, size, "%.1f s", 0.3 * std::exp2(v * 6));
+        else if (! std::strcmp(l, "GRN"))
+        {
+            const int n = static_cast<int>(std::round(bipolar(v) * 12));
+            if (n < 0)
+                std::snprintf(out, size, "%d rev", -n);
+            else
+                std::snprintf(out, size, "%d", n);
+        }
+        else if (! std::strcmp(l, "TUNE"))
+            std::snprintf(out, size, "+/-%.1f st", v * v * 12);
+        else if (! std::strcmp(l, "SIZE") && t == kCloud)
+            std::snprintf(out, size, "%.0f ms", 20 * std::exp2(v * 4.6));
+        else
+            percentText(v, out, size);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 // ---- Activation and parameters ----------------------------------------------------------------------------------
 
 bool Tajfun::onActivate(double sampleRate)
@@ -246,6 +427,7 @@ bool Tajfun::onActivate(double sampleRate)
     for (Ramp* r : {&cutoff_, &reson_, &volume_, &egLevel_, &oscMix_, &fm_, &drive_})
         r->setLength(frames);
     soften_.set(13000.0f, static_cast<float>(sampleRate));
+    fx_.prepare(sampleRate);
     onReset();
     return true;
 }
@@ -273,7 +455,47 @@ void Tajfun::onReset()
     noteCount_ = 0;
     untilControl_ = 0;
     gate_.store(false, std::memory_order_relaxed);
+    for (float& d : modDest_)
+        d = 0;
+    updateFx();
+    fx_.clear();
+    untilFx_ = 0;
     screenChanged();
+}
+
+void Tajfun::updateFx()
+{
+    FxSettings s;
+    const auto bi = [](float v) { return v * 2 - 1; };
+    s.type1 = stepped(valueOf(kFx1Type), kFx1Types);
+    s.cut = valueOf(kFx1Cut);
+    if (s.cut > 0.001f)
+        s.cut = std::clamp(s.cut + modDest_[11] / 3.0f, 0.002f, 1.0f); // HPF: about +/-3 octaves per full amount
+    s.gain = valueOf(kFx1Gain);
+    s.level = valueOf(kFx1Level);
+    s.mix1 = std::clamp(valueOf(kFx1Mix) + modDest_[8], 0.0f, 1.0f);
+    s.type2 = stepped(valueOf(kFx2Type), kFx2Types);
+    for (int i = 0; i < 4; ++i)
+    {
+        const clap_id id = kFx2P1 + i;
+        s.p2[i] = fxBipolar(id, s.type2) ? bi(valueOf(id)) : valueOf(id);
+    }
+    s.mix2 = std::clamp(valueOf(kFx2Mix) + modDest_[9], 0.0f, 1.0f);
+    s.type3 = stepped(valueOf(kFx3Type), kFx3Types);
+    for (int i = 0; i < 4; ++i)
+    {
+        const clap_id id = kFx3P1 + i;
+        s.p3[i] = fxBipolar(id, s.type3) ? bi(valueOf(id)) : valueOf(id);
+    }
+    s.mix3 = std::clamp(valueOf(kFx3Mix) + modDest_[10], 0.0f, 1.0f);
+    const bool sync = valueOf(kFx3Sync) >= 0.5f;
+    auto time = [&](float v) {
+        const double sec = sync ? kDelayBeats[delayIndex(v)] * 60.0 / std::max(20.0, tempo_) : delaySeconds(v);
+        return static_cast<float>(std::min(1.0, sec)); // as on the original: at most one second
+    };
+    s.timeL = time(valueOf(kFx3P1));
+    s.timeR = time(valueOf(kFx3P2));
+    fx_.set(s);
 }
 
 void Tajfun::updateEnvelopes()
@@ -468,7 +690,7 @@ clap_process_status Tajfun::onProcess(const clap_process_t* p)
     bool settled = true;
     for (const Ramp* r : {&cutoff_, &reson_, &volume_, &egLevel_, &oscMix_, &fm_, &drive_})
         settled = settled && r->settled();
-    return ! voiceOn_ && settled ? CLAP_PROCESS_SLEEP : CLAP_PROCESS_CONTINUE;
+    return ! voiceOn_ && fx_.idle() && settled ? CLAP_PROCESS_SLEEP : CLAP_PROCESS_CONTINUE;
 }
 
 void Tajfun::handle(const clap_event_header_t* e, const clap_output_events_t* out)
@@ -526,6 +748,9 @@ void Tajfun::control()
         dest[stepped(valueOf(modParam(m, kMfDest)), kModDests)] += v * amount;
     }
 
+    for (int d = 0; d < kModDests; ++d)
+        modDest_[d] = dest[d];
+
     // Pitch: glide, bend, modulation and the oscillators' wander.
     pitch_ += (pitchTarget_ - pitch_) * glideCoef_;
     const float drift = valueOf(kDrift);
@@ -568,7 +793,19 @@ void Tajfun::render(float* left, float* right, uint32_t frames, uint32_t time, c
         const float volume = volume_.next();
         if (! voiceOn_)
         {
-            left[i] = right[i] = 0;
+            // The effects' tails go on after the voice; once they have died the chain is idle and costs nothing.
+            float l = 0, r = 0;
+            if (! fx_.idle())
+            {
+                if (untilFx_ == 0)
+                    untilFx_ = kControlFrames, updateFx();
+                --untilFx_;
+                fx_.run(0.0f, l, r);
+                if (fx_.idle())
+                    untilFx_ = 0;
+            }
+            left[i] = softClip(l);
+            right[i] = softClip(r);
             continue;
         }
         if (untilControl_ == 0)
@@ -609,8 +846,17 @@ void Tajfun::render(float* left, float* right, uint32_t frames, uint32_t time, c
             chokeGain_ = std::max(0.0f, chokeGain_ - chokeStep_);
             y *= chokeGain_;
         }
-        y = softClip(y);
-        left[i] = right[i] = y;
+        if (untilFx_ == 0)
+            untilFx_ = kControlFrames, updateFx();
+        --untilFx_;
+        float l, r;
+        if (! fx_.run(y, l, r))
+        {
+            l = r = 0;
+            untilFx_ = 0;
+        }
+        left[i] = softClip(l);
+        right[i] = softClip(r);
 
         if (ampEnv_.stage == AdsrEnv::Idle || (choking_ && chokeGain_ <= 0.0f))
         {

@@ -5,7 +5,7 @@
 #   Desktop:  cmake -S . -B build && cmake --build build
 #   The unit: cmake -S . -B build-unit -DCMAKE_TOOLCHAIN_FILE=cmake/sp16plugins-unit.cmake && cmake --build build-unit
 cmake_minimum_required(VERSION 3.16)
-project(tajfun VERSION 0.1.3 LANGUAGES C CXX)
+project(tajfun VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,6 +23,7 @@ sp16plugins_add_plugin(tajfun
   src/canvas.cpp
   src/gfx.cpp
   src/tajfun.cpp
+  src/tajfun_fx.cpp
   src/tajfun_screen.cpp
   src/presets.cpp)
 

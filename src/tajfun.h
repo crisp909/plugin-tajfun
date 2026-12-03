@@ -8,6 +8,7 @@
 #include "canvas.h"
 #include "plugin_base.h"
 #include "tajfun_dsp.h"
+#include "tajfun_fx.h"
 
 #include <sixteen/screen-v1.h>
 
@@ -55,7 +56,28 @@ enum TajParam : clap_id
     kM1Sync,
     kM2Mode,
     kM3Mode = kM2Mode + 6,
-    kLastParam = kM3Mode + 5
+    // FX1: high-pass and distortion
+    kFx1Type = kM3Mode + 6,
+    kFx1Cut,
+    kFx1Gain,
+    kFx1Level,
+    kFx1Mix,
+    // FX2: modulation and pitch; P1..P4 mean what the algorithm says (fxLabel)
+    kFx2Type,
+    kFx2P1,
+    kFx2P2,
+    kFx2P3,
+    kFx2P4,
+    kFx2Mix,
+    // FX3: delays and reverbs
+    kFx3Type,
+    kFx3P1,
+    kFx3P2,
+    kFx3P3,
+    kFx3P4,
+    kFx3Mix,
+    kFx3Sync,
+    kLastParam = kFx3Sync
 };
 constexpr uint32_t kTajParamCount = kLastParam;
 constexpr uint32_t kModFields = 6; // mode, rate, amount, shape, dest, sync
@@ -81,10 +103,17 @@ constexpr int kWaveModes = 7;
 extern const char* const kWaveNames[kWaveModes];
 constexpr int kModModes = 4;
 extern const char* const kModModeNames[kModModes];
-constexpr int kModDests = 8;
+constexpr int kModDests = 12;
 extern const char* const kModDestNames[kModDests];
 constexpr int kSyncDivisions = 11;
 extern const char* const kSyncNames[kSyncDivisions];
+extern const char* const kFx1Names[kFx1Types];
+extern const char* const kFx2Names[kFx2Types];
+extern const char* const kFx3Names[kFx3Types];
+// What an FX parameter is called for the slot's current algorithm ("-" when unused), and whether it is bipolar
+// (its middle is zero).
+const char* fxLabel(clap_id id, int type);
+bool fxBipolar(clap_id id, int type);
 
 struct TajPreset
 {
@@ -124,6 +153,7 @@ class TajScreen
         kPgMod1,
         kPgMod2,
         kPgMod3,
+        kPgFx,
         kPages
     };
     // The page's elements; each is repainted on its own when what it shows changes.
@@ -183,7 +213,8 @@ class TajScreen
     bool valid_ = false;
     Page page_ = kPgEnv;
     Section section_ = kLeft;
-    bool editAmp_ = true;       // the ENV page's sliders edit the amp (true) or the filter (false) envelope
+    bool editAmp_ = true;
+    int fxSlot_ = 0;            // the FX tab edits FX1, FX2 or FX3       // the ENV page's sliders edit the amp (true) or the filter (false) envelope
     clap_id focus_ = 0;         // the parameter the display shows; 0: the page's title
     double lastValues_[kTajParamCount] = {};
     bool haveLast_ = false;
@@ -229,6 +260,8 @@ class Tajfun final : public PluginBase
     void updateEnvelopes();
     void updateStatic();
     double modCycleSeconds(int m) const;
+    void updateFx();
+    bool fxText(clap_id id, double value, char* out, uint32_t size) const;
 
     // Held notes, oldest first; the last one plays (last-note priority).
     static constexpr int kStack = 16;
@@ -255,6 +288,9 @@ class Tajfun final : public PluginBase
     float prevIn_ = 0;
     Ramp cutoff_, reson_, volume_, egLevel_, oscMix_, fm_, drive_;
     double tempo_ = 120;
+    FxChain fx_;
+    float modDest_[kModDests] = {};
+    uint32_t untilFx_ = 0;
     std::atomic<bool> gate_{false};
     TajScreen screen_{*this};
 };

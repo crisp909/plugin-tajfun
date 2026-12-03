@@ -57,7 +57,8 @@ const Rect kWaveLabelRect = {212, 152, 84, 32}; // under the selector, between C
 const Rect kLeftMarkRect = {0, 0, 486, 5};      // the bar that shows which half is selected
 const Rect kRightMarkRect = {490, 0, 290, 5};
 constexpr int kSplitX = 488;                    // touches left of this belong to the left half
-const char* const kPageNames[TajScreen::kPages] = {"ENV", "OSC", "MOD1", "MOD2", "MOD3"};
+const char* const kPageNames[TajScreen::kPages] = {"ENV", "OSC", "M1", "M2", "M3", "FX"};
+constexpr int kTabStep = 45, kTabW = 41; // six tabs across the display's width
 
 int tw(const char* s, int scale)
 {
@@ -185,6 +186,7 @@ uint32_t TajScreen::remotePageIndex() const
     {
     case kPgEnv: return editAmp_ ? 2 : 3;
     case kPgVoice: return 1;
+    case kPgFx: return 7 + static_cast<uint32_t>(fxSlot_);
     default: return 4 + static_cast<uint32_t>(page_ - kPgMod1);
     }
 }
@@ -224,6 +226,26 @@ int TajScreen::sliders(Slider* out) const
         out[4] = {kKeyTrack, "KEY"};
         out[5] = {kDrive, "DRV"};
         return 6;
+    case kPgFx:
+    {
+        if (fxSlot_ == 0)
+        {
+            const int t = static_cast<int>(synth_.value(tajIndex(kFx1Type)) + 0.5);
+            out[0] = {kFx1Type, "TYPE"};
+            out[1] = {kFx1Cut, "CUT"};
+            out[2] = {kFx1Gain, fxLabel(kFx1Gain, t)};
+            out[3] = {kFx1Level, fxLabel(kFx1Level, t)};
+            out[4] = {kFx1Mix, "MIX"};
+            return 5;
+        }
+        const clap_id base = fxSlot_ == 1 ? kFx2Type : kFx3Type;
+        const int t = static_cast<int>(synth_.value(tajIndex(base)) + 0.5);
+        out[0] = {base, "TYP"};
+        for (int i = 0; i < 4; ++i)
+            out[1 + i] = {base + 1 + static_cast<clap_id>(i), fxLabel(base + 1 + i, t)};
+        out[5] = {base + 5, "MIX"};
+        return 6;
+    }
     default:
     {
         const int m = page_ - kPgMod1;
@@ -297,9 +319,15 @@ uint64_t TajScreen::signature(Element e) const
         h = mixHash(h, static_cast<uint64_t>(focus_));
         if (focus_)
             val(focus_);
-        if (page_ >= kPgMod1)
+        if (page_ >= kPgMod1 && page_ <= kPgMod3)
             for (int f = 0; f < static_cast<int>(kModFields); ++f)
                 val(modParam(page_ - kPgMod1, f));
+        if (page_ == kPgFx)
+        {
+            h = mixHash(h, static_cast<uint64_t>(fxSlot_));
+            for (clap_id id = kFx1Type; id <= kLastParam; ++id)
+                val(id);
+        }
         if (page_ == kPgEnv)
             for (clap_id id = editAmp_ ? kAmpA : kFltA, k = 0; k < 6; ++k)
                 val(id + k);
@@ -309,7 +337,9 @@ uint64_t TajScreen::signature(Element e) const
     {
         Slider s[6];
         const int n = sliders(s);
-        h = mixHash(h, static_cast<uint64_t>(page_ * 2 + editAmp_));
+        h = mixHash(h, static_cast<uint64_t>(page_ * 2 + editAmp_ + fxSlot_ * 64));
+        for (int i = 0; i < n; ++i)
+            h = mixHash(h, static_cast<uint64_t>(s[i].label[0] * 256 + s[i].label[1]));
         for (int i = 0; i < n; ++i)
             val(s[i].id);
         return mixHash(h, static_cast<uint64_t>(dragId_));
@@ -486,13 +516,55 @@ void TajScreen::draw(Canvas& c, Element e)
         c.fill(r, kScreen);
         c.fill({r.x, r.y, r.w, 6}, kLime);
         c.fill({r.x, r.y + r.h - 6, r.w, 6}, kLime);
-        const bool modPage = page_ >= kPgMod1;
+        const bool modPage = page_ >= kPgMod1 && page_ <= kPgMod3;
         const int m = page_ - kPgMod1;
-        const bool focusOnPage = modPage && focus_ >= modParam(m, 0) && focus_ <= modParam(m, kMfSync);
-        if (focus_ && ! focusOnPage)
+        const bool focusOnPage = (modPage && focus_ >= modParam(m, 0) && focus_ <= modParam(m, kMfSync)) ||
+                                 (page_ == kPgFx && focus_ >= kFx1Type);
+        // A parameter's name for the display: the FX ones as the algorithm names them.
+        auto nameOf = [&](clap_id id, char* out, uint32_t size) {
+            if (id > kFx1Type && id <= kLastParam && id != kFx2Type && id != kFx3Type && id != kFx3Sync)
+            {
+                const clap_id typeId = id < kFx2Type ? kFx1Type : id < kFx3Type ? kFx2Type : kFx3Type;
+                const int slot = id < kFx2Type ? 1 : id < kFx3Type ? 2 : 3;
+                std::snprintf(out, size, "FX%d %s", slot,
+                              fxLabel(id, static_cast<int>(synth_.value(tajIndex(typeId)) + 0.5)));
+            }
+            else
+                std::snprintf(out, size, "%s", synth_.param(tajIndex(id)).name);
+            upper(out);
+        };
+        if (page_ == kPgFx)
         {
-            std::snprintf(a, sizeof a, "%s", synth_.param(tajIndex(focus_)).name);
-            upper(a);
+            const clap_id typeId = fxSlot_ == 0 ? kFx1Type : fxSlot_ == 1 ? kFx2Type : kFx3Type;
+            text(typeId, a, sizeof a);
+            c.text(r.x + 12, r.y + 18, a, 2, kDim);
+            for (int i = 0; i < 3; ++i)
+            {
+                const Rect chip = {r.x + r.w - 134 + i * 42, r.y + 14, 38, 20};
+                const char t[4] = {'F', 'X', static_cast<char>('1' + i), 0};
+                c.fill(chip, i == fxSlot_ ? kLime : kUnlit);
+                centred(c, chip.x + 19, chip.y + 3, t, 2, i == fxSlot_ ? kScreen : kDim);
+            }
+            // The parameter last touched in this slot, or its mix.
+            const clap_id first = typeId, last = fxSlot_ == 0 ? kFx1Mix : fxSlot_ == 1 ? kFx2Mix : kFx3Sync;
+            const clap_id shown = focus_ >= first && focus_ <= last ? focus_ : last == kFx3Sync ? kFx3Mix : last;
+            nameOf(shown, a, sizeof a);
+            const char* cap = std::strchr(a, ' ') && shown != first ? std::strchr(a, ' ') + 1 : a;
+            c.text(r.x + 12, r.y + 48, cap, 2, kDim);
+            text(shown, b, sizeof b);
+            c.text(r.x + 12 + tw(cap, 2) + 12, r.y + 44, b, 3, kInk);
+            const int t3 = static_cast<int>(synth_.value(tajIndex(kFx3Type)) + 0.5);
+            if (fxSlot_ == 2 && (t3 == kDelay || t3 == kPingPong))
+            {
+                const bool sync = synth_.value(tajIndex(kFx3Sync)) >= 0.5;
+                const Rect chip = {r.x + r.w - 68, r.y + 64, 56, 18};
+                c.fill(chip, sync ? kLime : kUnlit);
+                centred(c, chip.x + chip.w / 2, chip.y + 2, sync ? "SYNC" : "FREE", 2, sync ? kScreen : kDim);
+            }
+        }
+        else if (focus_ && ! focusOnPage)
+        {
+            nameOf(focus_, a, sizeof a);
             c.text(r.x + 12, r.y + 18, a, 2, kDim);
             text(focus_, b, sizeof b);
             c.text(r.x + 12, r.y + 44, b, 3, kInk);
@@ -546,7 +618,7 @@ void TajScreen::draw(Canvas& c, Element e)
     {
         for (int i = 0; i < kPages; ++i)
         {
-            const Rect t = {r.x + i * 54, r.y, 50, r.h};
+            const Rect t = {r.x + i * kTabStep, r.y, kTabW, r.h};
             const bool on = i == page_;
             c.fill(t, on ? kLime : kUnlit);
             const int scale = tw(kPageNames[i], 2) > t.w - 4 ? 1 : 2;
@@ -566,7 +638,10 @@ void TajScreen::draw(Canvas& c, Element e)
             const bool lit = dragId_ == s[i].id || focus_ == s[i].id;
             c.fill({cx - 3, top, 6, h}, kTrack);
             const ParamInfo& p = synth_.param(tajIndex(s[i].id));
-            if (p.min < 0) // bipolar: the ladder grows from the middle
+            const int fxType =
+                s[i].id > kFx3Type ? static_cast<int>(synth_.value(tajIndex(kFx3Type)) + 0.5)
+                                   : static_cast<int>(synth_.value(tajIndex(kFx2Type)) + 0.5);
+            if (p.min < 0 || fxBipolar(s[i].id, fxType)) // bipolar: the ladder grows from the middle
             {
                 const int mid = top + h / 2, y = top + h - static_cast<int>(h * v);
                 for (int yy = std::min(mid, y); yy <= std::max(mid, y); yy += 6)
@@ -714,10 +789,28 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
     }
     if (rect_[kTabs].contains(x, y))
     {
-        showPage(static_cast<Page>(std::clamp((x - rect_[kTabs].x) / 54, 0, kPages - 1)));
+        showPage(static_cast<Page>(std::clamp((x - rect_[kTabs].x) / kTabStep, 0, kPages - 1)));
         return true;
     }
-    if (rect_[kDisplay].contains(x, y) && page_ >= kPgMod1)
+    if (rect_[kDisplay].contains(x, y) && page_ == kPgFx)
+    {
+        const Rect& r = rect_[kDisplay];
+        if (y < r.y + 40 && x >= r.x + r.w - 136)
+        {
+            fxSlot_ = std::clamp((x - (r.x + r.w - 136)) / 42, 0, 2);
+            focus_ = 0;
+            synth_.suggestPage(remotePageIndex());
+            return true;
+        }
+        const int t3 = static_cast<int>(synth_.value(tajIndex(kFx3Type)) + 0.5);
+        if (fxSlot_ == 2 && (t3 == kDelay || t3 == kPingPong) && y >= r.y + 56 && x >= r.x + r.w - 76)
+        {
+            synth_.editFromScreen(tajIndex(kFx3Sync), synth_.value(tajIndex(kFx3Sync)) >= 0.5 ? 0 : 1, G::Single);
+            return true;
+        }
+        return true;
+    }
+    if (rect_[kDisplay].contains(x, y) && page_ >= kPgMod1 && page_ <= kPgMod3)
     {
         const Rect& r = rect_[kDisplay];
         if (x >= r.x + r.w - 76 && y < r.y + 44)
@@ -745,11 +838,15 @@ bool TajScreen::selectorTurn(int32_t delta)
 {
     if (section_ == kRight)
     {
-        // Right half: the big knob steps through the tabs, and the encoders follow.
-        const int next = std::clamp(static_cast<int>(page_) + (delta > 0 ? 1 : delta < 0 ? -1 : 0), 0, kPages - 1);
-        if (next == page_)
+        // Right half: the big knob steps through ENV, OSC, M1-M3, FX1, FX2, FX3, and the encoders follow.
+        const int step = delta > 0 ? 1 : delta < 0 ? -1 : 0;
+        const int now = page_ == kPgFx ? kPgFx + fxSlot_ : page_;
+        const int next = std::clamp(now + step, 0, kPgFx + 2);
+        if (next == now)
             return false;
-        showPage(static_cast<Page>(next));
+        if (next >= kPgFx)
+            fxSlot_ = next - kPgFx;
+        showPage(static_cast<Page>(std::min(next, static_cast<int>(kPgFx))));
         return true;
     }
     // Left half: the big knob turns WAVE, like the selector on the panel.
