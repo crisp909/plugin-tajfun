@@ -112,6 +112,7 @@ class TajScreen
     bool touch(int32_t phase, int32_t x, int32_t y);
     bool selectorTurn(int32_t delta);
     bool selectorPush();
+    bool knobs(uint32_t ids[6], char* tab, uint32_t tabSize) const; // version 1 hosts: the encoders' six ids
 
     static const sixteen_plugin_screen_t kVersion2;
     static const sixteen_plugin_screen_v1_t kVersion1;
@@ -126,6 +127,13 @@ class TajScreen
         kPages
     };
     // The page's elements; each is repainted on its own when what it shows changes.
+    // The two halves of the page. The selected one decides what the encoders and the big knob do: left, the Sound
+    // page and WAVE; right, the page of the tab and switching tabs.
+    enum Section
+    {
+        kLeft,
+        kRight
+    };
     enum Element
     {
         kEgLvlKnob,
@@ -140,6 +148,9 @@ class TajScreen
         kDisplay,
         kTabs,
         kSliders,
+        kWaveLabel,
+        kLeftMark,
+        kRightMark,
         kElements
     };
 
@@ -161,6 +172,9 @@ class TajScreen
     void setNormal(clap_id id, double n, PluginBase::Gesture g);
     int waveAt(int32_t x, int32_t y) const;           // the WAVE segment under a point, or -1
     Rect sliderTrack(int i, int count) const;
+    uint32_t remotePageIndex() const; // the remote-controls page for the selected section and tab
+    void select(Section s);
+    void showPage(Page p);
 
     Tajfun& synth_;
     int width_ = 0, height_ = 0;
@@ -168,6 +182,7 @@ class TajScreen
     uint64_t shown_[kElements] = {};
     bool valid_ = false;
     Page page_ = kPgEnv;
+    Section section_ = kLeft;
     bool editAmp_ = true;       // the ENV page's sliders edit the amp (true) or the filter (false) envelope
     clap_id focus_ = 0;         // the parameter the display shows; 0: the page's title
     double lastValues_[kTajParamCount] = {};

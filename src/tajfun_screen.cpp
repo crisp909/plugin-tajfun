@@ -53,6 +53,10 @@ const Rect kToggleRect = {430, 200, 52, 70};
 const Rect kDisplayRect = {502, 10, 266, 92};
 const Rect kTabsRect = {502, 110, 266, 28};
 const Rect kSlidersRect = {494, 144, 282, 141};
+const Rect kWaveLabelRect = {212, 160, 84, 24}; // under the selector, between CUTOFF and TUNE 2
+const Rect kLeftMarkRect = {0, 0, 486, 5};      // the bar that shows which half is selected
+const Rect kRightMarkRect = {490, 0, 290, 5};
+constexpr int kSplitX = 488;                    // touches left of this belong to the left half
 const char* const kPageNames[TajScreen::kPages] = {"ENV", "OSC", "MOD1", "MOD2", "MOD3"};
 
 int tw(const char* s, int scale)
@@ -163,9 +167,41 @@ void TajScreen::open(int width, int height)
     rect_[kDisplay] = kDisplayRect;
     rect_[kTabs] = kTabsRect;
     rect_[kSliders] = kSlidersRect;
+    rect_[kWaveLabel] = kWaveLabelRect;
+    rect_[kLeftMark] = kLeftMarkRect;
+    rect_[kRightMark] = kRightMarkRect;
     valid_ = false;
     endDrag();
+    synth_.suggestPage(remotePageIndex()); // the encoders follow the half shown as selected
     synth_.screenRendered();
+}
+
+uint32_t TajScreen::remotePageIndex() const
+{
+    // Remote pages: 0 Sound, 1 Voice, 2 Amp EG, 3 Filter EG, 4..6 Mod 1..3 (tajfun.cpp).
+    if (section_ == kLeft)
+        return 0;
+    switch (page_)
+    {
+    case kPgEnv: return editAmp_ ? 2 : 3;
+    case kPgVoice: return 1;
+    default: return 4 + static_cast<uint32_t>(page_ - kPgMod1);
+    }
+}
+
+void TajScreen::select(Section s)
+{
+    if (section_ == s)
+        return;
+    section_ = s;
+    synth_.suggestPage(remotePageIndex());
+}
+
+void TajScreen::showPage(Page p)
+{
+    page_ = p;
+    focus_ = 0;
+    synth_.suggestPage(remotePageIndex());
 }
 
 int TajScreen::sliders(Slider* out) const
@@ -251,6 +287,10 @@ uint64_t TajScreen::signature(Element e) const
         return mixHash(h, static_cast<uint64_t>(editAmp_));
     case kTabs:
         return mixHash(h, static_cast<uint64_t>(page_));
+    case kLeftMark:
+    case kRightMark:
+    case kWaveLabel:
+        return mixHash(h, static_cast<uint64_t>(section_));
     case kDisplay:
     {
         h = mixHash(h, static_cast<uint64_t>(page_ * 4 + editAmp_ * 2 + synth_.gate()));
@@ -422,9 +462,17 @@ void TajScreen::draw(Canvas& c, Element e)
         const double ang = M_PI * 0.75 + M_PI * 1.5 * (sel + 0.5) / kWaveModes;
         gfx::capsule(c, kWaveCx + 10 * std::cos(ang), kWaveCy + 10 * std::sin(ang), kWaveCx + (kWaveR - 23) * std::cos(ang),
                      kWaveCy + (kWaveR - 23) * std::sin(ang), 4.0f, kPointer);
-        centred(c, kWaveCx, kWaveCy + kWaveR - 18, "WAVE", 2, kLime);
         break;
     }
+    case kWaveLabel:
+        // As far below its ring as the other knobs' labels: the ring is 12 wide, theirs 7.
+        centred(c, kWaveCx, kWaveCy + kWaveR + 8, "WAVE", 2, kLime);
+        break;
+    case kLeftMark:
+    case kRightMark:
+        if ((e == kLeftMark) == (section_ == kLeft))
+            gfx::capsule(c, r.x + 14.0f, r.y + 2.0f, r.x + r.w - 14.0f, r.y + 2.0f, 4.0f, kInk);
+        break;
     case kEgToggle:
     {
         gfx::disc(c, r.x + 10.5f, r.y + 16.5f, 7, editAmp_ ? kUnlit : kSky);
@@ -639,6 +687,8 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
     if (phase != SIXTEEN_TOUCH_DOWN)
         return false;
     endDrag(); // a lost UP: end the old drag first
+    // A touch selects the half it lands in (the F / A switch belongs to the envelopes, on the right).
+    select(x < kSplitX && ! rect_[kEgToggle].contains(x, y) ? kLeft : kRight);
 
     for (const auto& k : kKnobs)
         if (rect_[k.e].contains(x, y))
@@ -659,15 +709,12 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
     if (rect_[kEgToggle].contains(x, y))
     {
         editAmp_ = ! editAmp_;
-        page_ = kPgEnv;
-        focus_ = 0;
+        showPage(kPgEnv);
         return true;
     }
     if (rect_[kTabs].contains(x, y))
     {
-        const int i = std::clamp((x - rect_[kTabs].x) / 54, 0, kPages - 1);
-        page_ = static_cast<Page>(i);
-        focus_ = 0;
+        showPage(static_cast<Page>(std::clamp((x - rect_[kTabs].x) / 54, 0, kPages - 1)));
         return true;
     }
     if (rect_[kDisplay].contains(x, y) && page_ >= kPgMod1)
@@ -691,12 +738,21 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
         beginDrag(s[i].id, x, y, true);
         return true;
     }
-    return false;
+    return true; // the background of a half: the touch selected it
 }
 
 bool TajScreen::selectorTurn(int32_t delta)
 {
-    // The big knob turns WAVE, like the selector on the panel.
+    if (section_ == kRight)
+    {
+        // Right half: the big knob steps through the tabs, and the encoders follow.
+        const int next = std::clamp(static_cast<int>(page_) + (delta > 0 ? 1 : delta < 0 ? -1 : 0), 0, kPages - 1);
+        if (next == page_)
+            return false;
+        showPage(static_cast<Page>(next));
+        return true;
+    }
+    // Left half: the big knob turns WAVE, like the selector on the panel.
     const uint32_t i = tajIndex(kWave);
     const double now = synth_.value(i);
     const double next = std::clamp(now + (delta > 0 ? 1 : delta < 0 ? -1 : 0), 0.0, double(kWaveModes - 1));
@@ -709,8 +765,16 @@ bool TajScreen::selectorTurn(int32_t delta)
 
 bool TajScreen::selectorPush()
 {
-    page_ = static_cast<Page>((page_ + 1) % kPages); // the push steps through the pages
-    focus_ = 0;
+    select(section_ == kLeft ? kRight : kLeft); // the push switches halves
+    return true;
+}
+
+bool TajScreen::knobs(uint32_t ids[6], char* tab, uint32_t tabSize) const
+{
+    const RemotePage& p = synth_.remotePage(remotePageIndex());
+    for (int i = 0; i < 6; ++i)
+        ids[i] = p.params[i];
+    std::snprintf(tab, tabSize, "%s", p.name);
     return true;
 }
 
@@ -768,6 +832,10 @@ bool push1(const void* p)
 {
     return screenOf(p).selectorPush();
 }
+bool knobs1(const void* p, uint32_t ids[SIXTEEN_SCREEN_V1_KNOB_COUNT], char tab[SIXTEEN_SCREEN_V1_TAB_NAME_SIZE])
+{
+    return screenOf(p).knobs(ids, tab, SIXTEEN_SCREEN_V1_TAB_NAME_SIZE);
+}
 } // namespace
 
 const sixteen_plugin_screen_t TajScreen::kVersion2 = {sizeof(sixteen_plugin_screen_t),
@@ -780,6 +848,6 @@ const sixteen_plugin_screen_t TajScreen::kVersion2 = {sizeof(sixteen_plugin_scre
                                                       turn2,
                                                       push2};
 
-const sixteen_plugin_screen_v1_t TajScreen::kVersion1 = {open1, close2, render1, touch2, turn2, push1, nullptr};
+const sixteen_plugin_screen_v1_t TajScreen::kVersion1 = {open1, close2, render1, touch2, turn2, push1, knobs1};
 
 } // namespace tpl

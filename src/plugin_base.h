@@ -102,6 +102,10 @@ class PluginBase
     void screenChanged();
     // render calls this before it reads what it shows [main].
     void screenRendered();
+    // Main thread: ask the host to put this remote-controls page on the encoders (SPEC 6.2). Ignored without host
+    // support.
+    void suggestPage(uint32_t index);
+    const RemotePage& remotePage(uint32_t index) const { return def_.pages[index]; }
 
   protected:
     // ---- What a plug-in fills in ----
@@ -126,6 +130,7 @@ class PluginBase
 
     const clap_host_t* host_;
     const clap_host_params_t* hostParams_ = nullptr;
+    const clap_host_remote_controls_t* hostRemote_ = nullptr;
     const clap_host_preset_load_t* hostPresetLoad_ = nullptr;
     const sixteen_host_screen_t* hostScreen_ = nullptr;
     double sampleRate_ = 44100;

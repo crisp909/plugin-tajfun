@@ -144,6 +144,12 @@ void PluginBase::screenChanged()
         hostScreen_->request_redraw(host_);
 }
 
+void PluginBase::suggestPage(uint32_t index)
+{
+    if (hostRemote_ && hostRemote_->suggest_page && index < def_.pageCount)
+        hostRemote_->suggest_page(host_, index); // our page ids are the page indices
+}
+
 void PluginBase::screenRendered()
 {
     redrawAsked_.store(false, std::memory_order_relaxed);
@@ -258,6 +264,8 @@ struct Glue
         if (! s.hostPresetLoad_)
             s.hostPresetLoad_ =
                 static_cast<const clap_host_preset_load_t*>(h->get_extension(h, CLAP_EXT_PRESET_LOAD_COMPAT));
+        s.hostRemote_ =
+            static_cast<const clap_host_remote_controls_t*>(h->get_extension(h, CLAP_EXT_REMOTE_CONTROLS));
         const auto* screen = static_cast<const sixteen_host_screen_t*>(h->get_extension(h, SIXTEEN_EXT_SCREEN_HOST));
         if (screen && screen->struct_size >= sizeof(sixteen_host_screen_t) && screen->request_redraw)
             s.hostScreen_ = screen;

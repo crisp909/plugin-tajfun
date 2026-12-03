@@ -21,7 +21,14 @@ struct Ev
     int id;
 };
 
-static const void* hostExt(const clap_host_t*, const char*) { return nullptr; }
+#include <clap/ext/remote-controls.h>
+static void rcChanged(const clap_host_t*) {}
+static void rcSuggest(const clap_host_t*, clap_id page) { fprintf(stderr, "suggest_page %u\n", page); }
+static const clap_host_remote_controls_t kRc = {rcChanged, rcSuggest};
+static const void* hostExt(const clap_host_t*, const char* id)
+{
+    return strcmp(id, CLAP_EXT_REMOTE_CONTROLS) ? nullptr : &kRc;
+}
 static void hostNop(const clap_host_t*) {}
 
 struct In
@@ -46,6 +53,7 @@ int main(int argc, char** argv)
     std::string preset, screenOut;
     std::vector<Ev> evs;
     std::vector<int> touch;
+    std::vector<std::string> actions;
     for (int i = 4; i < argc; ++i)
     {
         std::string a = argv[i];
@@ -56,6 +64,12 @@ int main(int argc, char** argv)
             preset = v, ++i;
         else if (a == "--screen")
             screenOut = v, ++i;
+        else if (a == "--tap" || a == "--turn" || a == "--push")
+        {
+            actions.push_back(a + " " + (a == "--push" ? std::string() : v));
+            if (a != "--push")
+                ++i;
+        }
         else if (a == "--touch")
         {
             int x, y, x2, y2;
@@ -196,6 +210,34 @@ int main(int argc, char** argv)
         sixteen_screen_surface_t s{sizeof(sixteen_screen_surface_t), SIXTEEN_SCREEN_VERSION, px.data(), W, H, W, 0, 0};
         sixteen_screen_rect_t d[16];
         scr->render(p, &s, true, d, 16);
+        for (const std::string& act : actions)
+        {
+            int x = 0, y = 0;
+            if (act.rfind("--tap", 0) == 0 && sscanf(act.c_str() + 6, "%d,%d", &x, &y) == 2)
+            {
+                scr->touch(p, SIXTEEN_TOUCH_DOWN, x, y);
+                scr->touch(p, SIXTEEN_TOUCH_UP, x, y);
+            }
+            else if (act.rfind("--turn", 0) == 0)
+                scr->selector_turn(p, atoi(act.c_str() + 7));
+            else if (act == "--push ")
+                scr->selector_push(p);
+            fprintf(stderr, "%s\n", act.c_str());
+        }
+        if (! actions.empty())
+        {
+            p->on_main_thread(p);
+            clap_input_events_t ie{nullptr, [](const clap_input_events_t*) -> uint32_t { return 0; }, nullptr};
+            clap_output_events_t oe{nullptr, outPush};
+            clap_process_t proc{};
+            proc.frames_count = 64;
+            proc.audio_outputs = &outBuf;
+            proc.audio_outputs_count = 1;
+            proc.in_events = &ie;
+            proc.out_events = &oe;
+            p->process(p, &proc);
+            scr->render(p, &s, false, d, 16);
+        }
         if (! touch.empty())
         {
             scr->touch(p, SIXTEEN_TOUCH_DOWN, touch[0], touch[1]);
