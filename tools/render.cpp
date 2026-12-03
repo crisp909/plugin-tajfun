@@ -4,6 +4,7 @@
 #include <clap/clap.h>
 #include <sixteen/screen.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>

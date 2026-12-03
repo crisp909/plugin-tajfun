@@ -1,7 +1,8 @@
 Tajfun 0.3.2
 ============
 
-A monophonic analog-style synthesizer for the TORAIZ SP-16, as a CLAP plug-in (sp16plugins standard).
+A monophonic analog-style synthesizer for the TORAIZ SP-16, as a CLAP plug-in (sp16plugins standard),
+inspired by the Dreadbox Typhon. https://github.com/crisp909/plugin-tajfun
 
 Voice: two oscillators with seven WAVE positions that fade into one another (FM, TRI+TRI, SAW+SAW, SQR+SQR,
 SQR+TRI, SQR+SAW, SAW+TRI), TUNE 2 up to two octaves, VCF FFM (oscillator 2's triangle on the cutoff), a 24 dB
@@ -26,8 +27,13 @@ Three effect slots in a row:
        DECAY), Cloud, a granular reverb (TUNE, SIZE, GRAINS: negative plays them backwards, FEEDBACK); and MIX.
        Delay times follow the tempo when SYNC is on, up to one second.
 
-The effect algorithms are this plug-in's own, written after the published descriptions of the effects in a
-well-known desktop synth; they are not that synth's code.
+A tribute
+---------
+Tajfun is a tribute to the Dreadbox Typhon, a little desktop monosynth with a big sound, and to the Sinevibes
+effects inside it. It is inspired by them, not a copy: the sound engine, the effects and the page are written from
+scratch after the Typhon's published manual and the sound of the instrument, and none of Dreadbox's or Sinevibes'
+code, samples or graphics are used. Tajfun is not made, endorsed or supported by Dreadbox or Sinevibes. Dreadbox,
+Typhon and Sinevibes are names of their owners. If you like Tajfun, go and play the real thing.
 
 Installing
 ----------

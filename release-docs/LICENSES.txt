@@ -1,10 +1,11 @@
 Licences of Tajfun
 ==============================================
 
-1. The plug-ins
----------------
+1. The plug-in
+--------------
   MIT License
 
+  Copyright (c) 2026 crisp909
   Copyright (c) 2026 hdslave and the sp16plugins contributors
 
   Permission is hereby granted, free of charge, to any person obtaining a copy

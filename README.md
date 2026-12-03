@@ -1,47 +1,97 @@
-# Plug-in template
+# Tajfun
 
-A starter project for a sp16plugins plug-in: one `.clap` file with two plug-ins that follow the standard (`SPEC.md`
-in the sp16plugins repository). Copy it to begin your own; `docs/getting-started.md` in the sp16plugins repository
-walks through every step.
+A monophonic analog-style synthesizer for the Pioneer TORAIZ SP-16, as a CLAP plug-in for hosts that follow the
+[sp16plugins](https://github.com/hdslave/sp16plugins) standard, such as [freesp16](https://github.com/freesp16/freesp16).
 
-- **Template Synth** (`org.example.template-synth`), an instrument: eight voices, note ids and wildcards, an envelope
-  timed in frames, vibrato in time with the host's tempo, two encoder pages, a saved state with a version byte, two
-  bundled presets, and its own page on the screen (`org.sixteen.screen/2` with dirty rectangles and touch, and `/1`
-  for older hosts).
-- **Template Filter** (`org.example.template-filter`), a stereo effect: a resonant filter, mix and gain, one encoder
-  page, a saved state. It has no page of its own, so hosts show its parameters.
+**Tajfun is a tribute to the Dreadbox Typhon**, a small desktop monosynth with a huge, hairy sound, and to the
+Sinevibes effects that live inside it. "Tajfun" is Polish for typhoon. The plug-in is *inspired by* the Typhon: the
+same kind of voice, the same layout ideas, the same joy of three modulators and three effects in a box you can hold
+in one hand. It is not a copy and not an emulation of its code. See [A tribute, not a copy](#a-tribute-not-a-copy).
 
-Both sleep when there is nothing to do and keep the audio thread free of allocation, locks and file access.
+![The page: the panel on the left, the display, tabs and sliders on the right](docs/images/page-env.png)
 
-| File | What it shows |
+## What is in it
+
+- **Two oscillators, one WAVE knob.** Seven positions that fade smoothly into each other: FM, TRI+TRI, SAW+SAW,
+  SQR+SQR, SQR+TRI, SQR+SAW, SAW+TRI. TUNE 2 detunes oscillator 2 by up to two octaves; FM and VCF FFM (oscillator
+  2's triangle on the cutoff) add the grit.
+- **A 24 dB ladder low-pass filter** with resonance, drive and saturation, run at twice the sample rate.
+- **Two envelopes** (amp and filter) with TIME knobs that make them 10 times slower or 6 times faster.
+- **Glide** (ON, or AUTO for overlapping notes only), **legato**, analog-style **drift** and master tune.
+- **Three modulators**, each an LFO (5 waves, fade in / out), an envelope, a random source or a 16-step sequence,
+  free-running, restarted per note, or in time with the tempo. Each has three routes to 29 destinations, including
+  the other modulators.
+- **Three effect slots in a row:**
+  - FX1: high-pass filter, then Hard Clip, Foldback, S-Curve, Tri Clip, Shred or Bit Crush;
+  - FX2: Chorus, Ensemble, Flanger, Phaser (a barber-pole frequency shifter) or Pitch shifter;
+  - FX3: Delay, Ping Pong, Large and Soft Reverb, or Cloud, a granular reverb. Delays can follow the tempo.
+- **Its own page** on the SP-16 screen: a panel with the main knobs, a display, eight tabs (ENV, OSC, MOD1–3,
+  FX1–3) and sliders. The encoders and the big knob follow the half of the page you touch.
+- **Seven presets:** Deep Bass, Acid Line, Fifth Lead, FM Bell, Wobble, Step Riff, Cloud Pad.
+
+| | |
 |---|---|
-| `src/entry.cpp` | `clap_entry`, the plug-in factory, the preset-discovery factory |
-| `src/plugin_base.h`, `.cpp` | parameters, the encoder pages, audio ports, the saved state, edits from the screen, timing events by frame |
-| `src/synth.cpp` | voices, notes, the envelope, the transport, note ports, preset loading, sleep |
-| `src/synth_screen.cpp` | the page: panels, dirty rectangles, touch, the big knob, both screen versions |
-| `src/presets.cpp` | the bundled presets and their discovery |
-| `src/filter.cpp` | the effect |
-| `src/dsp.h`, `src/units.h` | the filter, parameter glides, value curves and their text |
-| `src/canvas.h`, `.cpp` | drawing and the template's own 5 x 7 font |
-| `cmake/sp16plugins.cmake` | `sp16plugins_add_plugin(<target> <sources>)` |
-| `cmake/sp16plugins-unit.cmake` | the toolchain file for the unit |
-| `package.sh`, `release-docs/` | the release ZIP and what goes in its docs folder |
+| ![OSC tab](docs/images/page-osc.png) | ![MOD1 tab](docs/images/page-mod1.png) |
+| ![FX1 tab](docs/images/page-fx1.png) | ![FX3 tab](docs/images/page-fx3.png) |
+
+The full guide to the page and the encoder pages is in [`release-docs/README.txt`](release-docs/README.txt); it
+ships in the release ZIP too.
+
+## Installing on the SP-16
+
+Download the ZIP from [Releases](https://github.com/crisp909/plugin-tajfun/releases) and unzip it at the root of the
+USB stick you start your host app from. It adds `Plugins/tajfun.clap` and `PluginDocs/Tajfun-docs/`. Then load
+Tajfun on a PLUGIN track.
+
+On freesp16 the page uses the full height of the PLUGIN page (780 × 300). The per-step PITCH lock on plug-in tracks
+needs a freesp16 build that sends it to the plug-in as the note.
+
+## Building
+
+On the desktop (Linux or macOS, CMake 3.16+ and a C++17 compiler), for testing:
 
 ```sh
 cmake -S . -B build && cmake --build build
 ```
 
-```sh
-cmake -S . -B build-unit -DCMAKE_TOOLCHAIN_FILE=cmake/sp16plugins-unit.cmake && cmake --build build-unit
-```
+For the SP-16 (32-bit ARM), with the toolchain image from sp16plugins (`docker build -t sp16plugins-toolchain sp16plugins/toolchain` in a clone of it):
 
 ```sh
-./package.sh build-unit/template-plugins.clap release-docs template-plugins-0.1.0.zip
+docker run --rm -v "$PWD":/work -w /work sp16plugins-toolchain \
+  sh -c 'cmake -S . -B build-unit -DCMAKE_TOOLCHAIN_FILE=cmake/sp16plugins-unit.cmake && cmake --build build-unit'
+./package.sh --name Tajfun build-unit/tajfun.clap release-docs tajfun-0.3.2.zip
 ```
 
-The unit build runs with the cross toolchain of `toolchain/` in the sp16plugins repository. A copy of the template
-finds the CLAP and sp16plugins headers in `external/` (getting-started step 1). Inside the sp16plugins repository it
-reads `../third_party` and `../include` instead, so a Docker build there must mount the repository root and work in
-`template/` (`-v <repository>:/work -w /work/template`), not mount `template/` alone.
+On Windows in Git Bash, run `export MSYS_NO_PATHCONV=1` first and use `"$(pwd -W)"` instead of `"$PWD"`.
 
-MIT, like the rest of the sp16plugins repository (see `docs/licensing.md` there).
+## Checking a change
+
+```sh
+# the sp16plugins conformance checker (build it from hdslave/sp16plugins: target sp16plugins-check)
+sp16plugins-check -j 3 build/tajfun.clap
+# every preset rendered to WAV; fails on silence, clipping or NaN
+tools/check-presets.sh build/tajfun-render build/tajfun.clap renders
+# the page as an image (PPM)
+RENDER_H=300 build/tajfun-render build/tajfun.clap /tmp/x.wav 0.1 --screen page.ppm
+```
+
+CI runs all three on every push. Rules for changes:
+
+- Keep parameter ids and preset keys stable: hosts store them in projects.
+- Keep the plug-in id (`org.example.tajfun`) and the file name `tajfun.clap`.
+- Keep the checker at zero FAIL.
+
+## A tribute, not a copy
+
+Tajfun was made out of love for the Dreadbox Typhon. Everything in it is written from scratch: the oscillators,
+filter, envelopes, modulators and effects follow the Typhon's published manual, the effect descriptions in it and
+the sound of the instrument, and the page is our own design with our own colours. No code, samples, graphics or
+firmware of Dreadbox or Sinevibes are used, and Tajfun does not try to pass for them.
+
+Tajfun is not made, endorsed or supported by Dreadbox or Sinevibes. Dreadbox, Typhon and Sinevibes are names and
+trademarks of their owners, used here only to say what inspired this plug-in. If you enjoy Tajfun, go and play the
+real Typhon: it is a wonderful instrument.
+
+## Licence
+
+MIT, see [`LICENSE`](LICENSE). Third-party parts are listed in [`THIRD_PARTY.md`](THIRD_PARTY.md).

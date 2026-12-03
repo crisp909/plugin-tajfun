@@ -31,6 +31,15 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(tajfun PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
+# Desktop tools (not shipped): tajfun-render plays notes or presets into a WAV file and draws the page into a PPM
+# image; tools/check-presets.sh renders every preset with it.
+if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
+  add_executable(tajfun-render tools/render.cpp)
+  target_include_directories(tajfun-render SYSTEM PRIVATE "${CLAP_INCLUDE_DIR}")
+  target_include_directories(tajfun-render PRIVATE "${SP16PLUGINS_INCLUDE_DIR}")
+  target_link_libraries(tajfun-render PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
 # ctest runs the conformance kit's checker on the plug-in when you tell CMake where it is:
 #   cmake -S . -B build -DSP16PLUGINS_CHECK=/path/to/sp16plugins-check
 set(SP16PLUGINS_CHECK "" CACHE FILEPATH "The conformance kit's sp16plugins-check, to run it with ctest")

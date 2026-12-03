@@ -1,0 +1,36 @@
+# Builds Tajfun on Linux and runs the sp16plugins conformance checker, the preset renders and a screen render on
+# every push. The SP-16 (ARM) build needs the sp16plugins toolchain image, which is slow to build, so it is left to
+# releases.
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev
+      - name: Build the plug-in
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
+      - name: Build sp16plugins-check
+        run: |
+          git clone https://github.com/hdslave/sp16plugins.git sp16plugins
+          git -C sp16plugins checkout 52f165b6a614fdcadc9bc5e02354b4ae5fede7a8
+          cmake -S sp16plugins -B check -G Ninja -DCMAKE_BUILD_TYPE=Release -DSP16PLUGINS_BUILD_TEMPLATE=OFF
+          cmake --build check --target sp16plugins-check
+      - name: Conformance check
+        run: check/conformance/sp16plugins-check -j 3 build/tajfun.clap
+      - name: Render every preset
+        run: tools/check-presets.sh build/tajfun-render build/tajfun.clap renders
+      - name: Render the page
+        run: |
+          mkdir -p screens
+          RENDER_H=300 build/tajfun-render build/tajfun.clap /tmp/x.wav 0.1 --preset acid-line --screen screens/page.ppm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renders-and-screens
+          path: |
+            renders/
+            screens/
