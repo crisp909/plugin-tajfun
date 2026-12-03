@@ -645,7 +645,10 @@ void TajScreen::draw(Canvas& c, Element e)
             c.text(r.x + 12, r.y + 18, a, 2, kDim);
             // The parameter last touched in this slot, or its mix.
             const clap_id first = typeId, last = fxSlot_ == 0 ? kFx1Mix : fxSlot_ == 1 ? kFx2Mix : kFx3Sync;
-            const clap_id shown = focus_ >= first && focus_ <= last ? focus_ : last == kFx3Sync ? kFx3Mix : last;
+            const clap_id mixId = last == kFx3Sync ? kFx3Mix : last;
+            clap_id shown = focus_ >= first && focus_ <= last ? focus_ : mixId;
+            if (shown != first && ! std::strcmp(fxLabel(shown, static_cast<int>(synth_.value(tajIndex(typeId)) + 0.5)), "-"))
+                shown = mixId; // a parameter this algorithm does not use: show the mix instead of "- -"
             nameOf(shown, a, sizeof a);
             const char* cap = std::strchr(a, ' ') && shown != first ? std::strchr(a, ' ') + 1 : a;
             c.text(r.x + 12, r.y + 48, cap, 2, kDim);
@@ -785,6 +788,13 @@ void TajScreen::draw(Canvas& c, Element e)
         {
             const Rect col = sliderTrack(i, n);
             const int cx = col.x + col.w / 2, top = col.y + 2, h = trackH_;
+            if (! std::strcmp(s[i].label, "-"))
+            {
+                // A parameter this algorithm does not use (Ping Pong has one time for both sides, the phaser three
+                // controls): an empty, dim track, and no handle to drag.
+                c.fill({cx - 1, top, 2, h}, kUnlit);
+                continue;
+            }
             const double v = normal(s[i].id);
             const bool lit = dragId_ == s[i].id || focus_ == s[i].id;
             c.fill({cx - 3, top, 6, h}, kTrack);
@@ -1031,6 +1041,8 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
         const int n = sliders(s);
         const int colW = rect_[kSliders].w / n;
         const int i = std::clamp((x - rect_[kSliders].x) / colW, 0, n - 1);
+        if (! std::strcmp(s[i].label, "-"))
+            return true; // unused here: nothing to move
         beginDrag(s[i].id, x, y, true);
         return true;
     }

@@ -303,7 +303,7 @@ const char* const kTajFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_
 } // namespace
 
 const clap_plugin_descriptor_t kTajDescriptor = {
-    CLAP_VERSION_INIT, "org.example.tajfun", "Tajfun", "Example", "", "", "", "0.3.0",
+    CLAP_VERSION_INIT, "org.example.tajfun", "Tajfun", "Example", "", "", "", "0.3.1",
     "A two-oscillator analog-style mono synth with a ladder filter and three modulators", kTajFeatures};
 
 namespace

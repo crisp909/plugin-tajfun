@@ -1,4 +1,4 @@
-Tajfun 0.3.0
+Tajfun 0.3.1
 ============
 
 A monophonic analog-style synthesizer for the TORAIZ SP-16, as a CLAP plug-in (sp16plugins standard).
