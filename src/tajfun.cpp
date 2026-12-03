@@ -33,7 +33,7 @@ const char* const kFx2Labels[kFx2Types][4] = {{"DPT", "SPD", "WID", "FDB"}, {"DP
 const bool kFx2Bipolar[kFx2Types][4] = {{0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1}, {1, 0, 0, 0}, {1, 1, 1, 0}};
 const char* const kFx3Labels[kFx3Types][4] = {{"L", "R", "DMP", "FDB"}, {"TIME", "-", "DMP", "FDB"},
                                               {"PRE", "SIZE", "DMP", "FDB"}, {"PRE", "SIZE", "DMP", "FDB"},
-                                              {"TUNE", "SIZE", "GRN", "FDB"}};
+                                              {"TUN", "SIZE", "GRN", "FDB"}};
 const bool kFx3Bipolar[kFx3Types][4] = {{0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}};
 constexpr double kDelayBeats[kSyncDivisions] = {0.125, 1.0 / 6, 0.25, 1.0 / 3, 0.375, 0.5, 2.0 / 3, 0.75, 1, 1.5, 2};
 const char* const kDelayNames[kSyncDivisions] = {"1/32", "1/16T", "1/16", "1/8T", "3/32", "1/8",
@@ -295,7 +295,7 @@ const RemotePage kTajPages[] = {
     TAJ_MOD_PAGE(3),
     {"FX1", {kFx1Type, kFx1Cut, kFx1Gain, kFx1Level, kFx1Mix, kNone, kNone, kNone}},
     {"FX2", {kFx2Type, kFx2P1, kFx2P2, kFx2P3, kFx2P4, kFx2Mix, kNone, kNone}},
-    {"FX3", {kFx3Type, kFx3P1, kFx3P2, kFx3P3, kFx3P4, kFx3Mix, kFx3Sync, kNone}},
+    {"FX3", {kFx3Type, kFx3P1, kFx3P2, kFx3P3, kFx3P4, kFx3Mix, kFx3Sync, kNone}}, // FX2/3: see remotePageParams
 };
 
 const char* const kTajFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER,
@@ -303,7 +303,7 @@ const char* const kTajFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_
 } // namespace
 
 const clap_plugin_descriptor_t kTajDescriptor = {
-    CLAP_VERSION_INIT, "org.example.tajfun", "Tajfun", "Example", "", "", "", "0.3.1",
+    CLAP_VERSION_INIT, "org.example.tajfun", "Tajfun", "Example", "", "", "", "0.3.2",
     "A two-oscillator analog-style mono synth with a ladder filter and three modulators", kTajFeatures};
 
 namespace
@@ -415,6 +415,29 @@ bool Tajfun::paramText(uint32_t index, double v, char* out, uint32_t size) const
     }
 }
 
+int Tajfun::fxControls(int slot, clap_id out[8], bool withSync) const
+{
+    const clap_id type = slot == 1 ? kFx2Type : kFx3Type;
+    const int t = slot == 1 ? stepped(valueOf(kFx2Type), kFx2Types) : stepped(valueOf(kFx3Type), kFx3Types);
+    int n = 0;
+    out[n++] = type;
+    for (clap_id id = type + 1; id <= type + 4; ++id)
+        if (std::strcmp(fxLabel(id, t), "-") != 0) // only what this algorithm uses: the rest move left
+            out[n++] = id;
+    out[n++] = type + 5; // mix
+    if (withSync && slot == 2 && (t == kDelay || t == kPingPong))
+        out[n++] = kFx3Sync;
+    for (int k = n; k < 8; ++k)
+        out[k] = CLAP_INVALID_ID;
+    return n;
+}
+
+void Tajfun::remotePageParams(uint32_t index, clap_id params[8]) const
+{
+    if (index == 8 || index == 9) // FX2, FX3: as the page on the screen
+        fxControls(index == 8 ? 1 : 2, params, true);
+}
+
 bool Tajfun::fxText(clap_id id, double v, char* out, uint32_t size) const
 {
     const auto bipolar = [&](double x) { return x * 2 - 1; };
@@ -507,7 +530,7 @@ bool Tajfun::fxText(clap_id id, double v, char* out, uint32_t size) const
             else
                 std::snprintf(out, size, "%d", n);
         }
-        else if (! std::strcmp(l, "TUNE"))
+        else if (! std::strcmp(l, "TUN"))
             std::snprintf(out, size, "+/-%.1f st", v * v * 12);
         else if (! std::strcmp(l, "SIZE") && t == kCloud)
             std::snprintf(out, size, "%.0f ms", 20 * std::exp2(v * 4.6));
@@ -643,6 +666,8 @@ void Tajfun::onParamChanged(uint32_t index, double v)
     case kFmAmount: fm_.setTarget(static_cast<float>(v)); break;
     case kDrive: drive_.setTarget(static_cast<float>(v)); break;
     case kGlide: updateStatic(); break;
+    case kFx2Type:
+    case kFx3Type: remotePagesChanged(); break; // the FX pages show what the new algorithm uses
     default:
         if (id >= kAmpA && id <= kFltTime)
             updateEnvelopes();

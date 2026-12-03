@@ -288,6 +288,10 @@ class Tajfun final : public PluginBase
     float valueOf(TajParam id) const { return static_cast<float>(value(tajIndex(id))); }
     float valueOf(clap_id id) const { return static_cast<float>(value(tajIndex(id))); }
     bool paramText(uint32_t index, double value, char* out, uint32_t size) const override;
+    void remotePageParams(uint32_t index, clap_id params[8]) const override;
+    // FX2 / FX3 (slot 1 / 2): the type, the parameters the chosen algorithm uses, the mix; withSync adds FX3's sync
+    // for the delays. Returns how many.
+    int fxControls(int slot, clap_id out[8], bool withSync) const;
 
   protected:
     bool onActivate(double sampleRate) override;

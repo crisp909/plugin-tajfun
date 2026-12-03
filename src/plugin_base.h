@@ -97,6 +97,9 @@ class PluginBase
     // A parameter's text that depends on other parameters (e.g. a rate shown as Hz or as a note length). Return false
     // to use the table's toText. Any thread: read other values through value() only.
     virtual bool paramText(uint32_t index, double value, char* out, uint32_t size) const { return false; }
+    // A page whose contents depend on other parameters (e.g. only the ones the chosen algorithm uses). params holds
+    // the table's ids; change them in place. Any thread: read values through value() only.
+    virtual void remotePageParams(uint32_t index, clap_id params[8]) const {}
 
     // Ask the host to call the screen's render soon (any thread). Coalesced: one request until the next render.
     void screenChanged();
@@ -106,6 +109,11 @@ class PluginBase
     // support.
     void suggestPage(uint32_t index);
     const RemotePage& remotePage(uint32_t index) const { return def_.pages[index]; }
+    // A page's eight parameter ids as hosts get them: the table's, after remotePageParams.
+    void pageParams(uint32_t index, clap_id out[8]) const;
+    // Any thread: the pages' contents changed (remotePageParams would now answer differently); the host is told
+    // from the main thread.
+    void remotePagesChanged();
 
   protected:
     // ---- What a plug-in fills in ----
@@ -131,6 +139,7 @@ class PluginBase
     const clap_host_t* host_;
     const clap_host_params_t* hostParams_ = nullptr;
     const clap_host_remote_controls_t* hostRemote_ = nullptr;
+    std::atomic<bool> pagesChanged_{false};
     const clap_host_preset_load_t* hostPresetLoad_ = nullptr;
     const sixteen_host_screen_t* hostScreen_ = nullptr;
     double sampleRate_ = 44100;

@@ -313,13 +313,14 @@ int TajScreen::sliders(Slider* out) const
             out[4] = {kFx1Mix, "MIX"};
             return 5;
         }
+        // The type, the parameters this algorithm uses (moved left), the mix: five or six sliders.
         const clap_id base = fxSlot_ == 1 ? kFx2Type : kFx3Type;
         const int t = static_cast<int>(synth_.value(tajIndex(base)) + 0.5);
-        out[0] = {base, "TYP"};
-        for (int i = 0; i < 4; ++i)
-            out[1 + i] = {base + 1 + static_cast<clap_id>(i), fxLabel(base + 1 + i, t)};
-        out[5] = {base + 5, "MIX"};
-        return 6;
+        clap_id ids[8];
+        const int n = synth_.fxControls(fxSlot_, ids, false);
+        for (int i = 0; i < n; ++i)
+            out[i] = {ids[i], ids[i] == base ? "TYP" : ids[i] == base + 5 ? "MIX" : fxLabel(ids[i], t)};
+        return n;
     }
     default:
     {
@@ -1086,8 +1087,10 @@ bool TajScreen::selectorPush()
 bool TajScreen::knobs(uint32_t ids[6], char* tab, uint32_t tabSize) const
 {
     const RemotePage& p = synth_.remotePage(remotePageIndex());
+    clap_id all[8];
+    synth_.pageParams(remotePageIndex(), all);
     for (int i = 0; i < 6; ++i)
-        ids[i] = p.params[i];
+        ids[i] = all[i];
     std::snprintf(tab, tabSize, "%s", p.name);
     return true;
 }

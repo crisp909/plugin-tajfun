@@ -144,6 +144,19 @@ void PluginBase::screenChanged()
         hostScreen_->request_redraw(host_);
 }
 
+void PluginBase::pageParams(uint32_t index, clap_id out[8]) const
+{
+    for (uint32_t k = 0; k < 8; ++k)
+        out[k] = def_.pages[index].params[k];
+    remotePageParams(index, out);
+}
+
+void PluginBase::remotePagesChanged()
+{
+    if (! pagesChanged_.exchange(true) && host_ && host_->request_callback)
+        host_->request_callback(host_);
+}
+
 void PluginBase::suggestPage(uint32_t index)
 {
     if (hostRemote_ && hostRemote_->suggest_page && index < def_.pageCount)
@@ -293,7 +306,12 @@ struct Glue
         return s.onProcess(pr);
     }
     static const void* getExtension(const clap_plugin_t* p, const char* id);
-    static void onMainThread(const clap_plugin_t*) {}
+    static void onMainThread(const clap_plugin_t* p)
+    {
+        auto& s = self(p);
+        if (s.pagesChanged_.exchange(false) && s.hostRemote_ && s.hostRemote_->changed)
+            s.hostRemote_->changed(s.host_);
+    }
 
     // clap.params
     static uint32_t paramCount(const clap_plugin_t* p) { return self(p).def_.paramCount; }
@@ -381,8 +399,10 @@ struct Glue
         *out = {};
         out->page_id = index;
         std::snprintf(out->page_name, sizeof out->page_name, "%s", page.name);
+        clap_id ids[8];
+        s.pageParams(index, ids);
         for (uint32_t k = 0; k < CLAP_REMOTE_CONTROLS_COUNT; ++k)
-            out->param_ids[k] = page.params[k];
+            out->param_ids[k] = ids[k];
         return true;
     }
 
