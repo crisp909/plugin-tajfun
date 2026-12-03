@@ -204,7 +204,7 @@ int main(int argc, char** argv)
     if (! screenOut.empty())
     {
         auto* scr = (const sixteen_plugin_screen_t*)p->get_extension(p, SIXTEEN_EXT_SCREEN);
-        const int W = 780, H = 285;
+        const int W = 780, H = getenv("RENDER_H") ? atoi(getenv("RENDER_H")) : 285;
         std::vector<uint32_t> px(W * H, 0xFFFF00FF);
         scr->on_open(p, W, H);
         sixteen_screen_surface_t s{sizeof(sixteen_screen_surface_t), SIXTEEN_SCREEN_VERSION, px.data(), W, H, W, 0, 0};

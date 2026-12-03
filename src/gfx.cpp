@@ -10,6 +10,7 @@ namespace tpl::gfx
 namespace
 {
 constexpr float kTwoPi = 6.28318531f;
+float gSx = 1.0f; // horizontal scale of round shapes: 1 / pixel aspect
 
 int coverage(float d) // d: signed distance from the edge, negative inside
 {
@@ -31,14 +32,30 @@ Box box(const Canvas& c, float x0, float y0, float x1, float y1)
 }
 } // namespace
 
+void setPixelAspect(float widthOverHeight)
+{
+    gSx = widthOverHeight > 0.5f && widthOverHeight < 2.0f ? 1.0f / widthOverHeight : 1.0f;
+}
+float pixelAspect()
+{
+    return 1.0f / gSx;
+}
+float circleX()
+{
+    return gSx;
+}
+
+// Round shapes are worked out in "circle space", where x is divided by gSx; the distance there, scaled back by the
+// smaller of the two axes' scales, is a good enough edge distance in pixels for the anti-aliasing.
 void disc(Canvas& c, float cx, float cy, float r, uint32_t argb)
 {
-    const Box b = box(c, cx - r, cy - r, cx + r, cy + r);
+    const Box b = box(c, cx - r * gSx, cy - r, cx + r * gSx, cy + r);
+    const float k = std::min(gSx, 1.0f);
     for (int y = b.y0; y <= b.y1; ++y)
         for (int x = b.x0; x <= b.x1; ++x)
         {
-            const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
-            c.blend(x, y, argb, coverage(std::sqrt(dx * dx + dy * dy) - r));
+            const float dx = (x + 0.5f - cx) / gSx, dy = y + 0.5f - cy;
+            c.blend(x, y, argb, coverage((std::sqrt(dx * dx + dy * dy) - r) * k));
         }
 }
 
@@ -48,13 +65,14 @@ void arc(Canvas& c, float cx, float cy, float r, float width, float a0, float a1
         return;
     const float half = width * 0.5f, outer = r + half;
     const float span = a1 - a0;
-    const float ex0 = cx + r * std::cos(a0), ey0 = cy + r * std::sin(a0);
-    const float ex1 = cx + r * std::cos(a1), ey1 = cy + r * std::sin(a1);
-    const Box b = box(c, cx - outer, cy - outer, cx + outer, cy + outer);
+    const float ex0 = r * std::cos(a0), ey0 = cy + r * std::sin(a0); // ends in circle space (x relative to cx)
+    const float ex1 = r * std::cos(a1), ey1 = cy + r * std::sin(a1);
+    const Box b = box(c, cx - outer * gSx, cy - outer, cx + outer * gSx, cy + outer);
+    const float k = std::min(gSx, 1.0f);
     for (int y = b.y0; y <= b.y1; ++y)
         for (int x = b.x0; x <= b.x1; ++x)
         {
-            const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+            const float dx = (x + 0.5f - cx) / gSx, dy = y + 0.5f - cy;
             const float dist = std::sqrt(dx * dx + dy * dy);
             if (dist > outer + 1 || dist < r - half - 1)
                 continue;
@@ -65,8 +83,8 @@ void arc(Canvas& c, float cx, float cy, float r, float width, float a0, float a1
                 d = std::fabs(dist - r) - half;
             else if (roundEnds)
             {
-                const float d0 = std::hypot(x + 0.5f - ex0, y + 0.5f - ey0);
-                const float d1 = std::hypot(x + 0.5f - ex1, y + 0.5f - ey1);
+                const float d0 = std::hypot(dx - ex0, y + 0.5f - ey0);
+                const float d1 = std::hypot(dx - ex1, y + 0.5f - ey1);
                 d = std::min(d0, d1) - half;
             }
             else
@@ -75,7 +93,7 @@ void arc(Canvas& c, float cx, float cy, float r, float width, float a0, float a1
                 const float past = std::min(ang - span, kTwoPi - ang) * dist;
                 d = std::max(std::fabs(dist - r) - half, past);
             }
-            c.blend(x, y, argb, coverage(d));
+            c.blend(x, y, argb, coverage(d * k));
         }
 }
 

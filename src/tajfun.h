@@ -202,6 +202,7 @@ class TajScreen
     void setNormal(clap_id id, double n, PluginBase::Gesture g);
     int waveAt(int32_t x, int32_t y) const;           // the WAVE segment under a point, or -1
     Rect sliderTrack(int i, int count) const;
+    int wcy() const; // the WAVE selector's centre y on this canvas
     uint32_t remotePageIndex() const; // the remote-controls page for the selected section and tab
     void select(Section s);
     void showPage(Page p);
@@ -211,6 +212,8 @@ class TajScreen
     Rect rect_[kElements];
     uint64_t shown_[kElements] = {};
     bool valid_ = false;
+    int dy_[kElements] = {}; // how far each element moves down on a canvas taller than 285
+    int trackH_ = 100;       // the sliders' travel
     Page page_ = kPgEnv;
     Section section_ = kLeft;
     bool editAmp_ = true;
