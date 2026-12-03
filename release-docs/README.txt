@@ -1,4 +1,4 @@
-Tajfun 0.2.0
+Tajfun 0.2.1
 ============
 
 A monophonic analog-style synthesizer for the TORAIZ SP-16, as a CLAP plug-in (sp16plugins standard). Two
@@ -32,10 +32,10 @@ turns WAVE. Right selected: the encoders show the page of the current tab and th
 (in hosts that follow clap.remote-controls page suggestions).
 
 Left, the panel: drag a knob up or down; tap or drag around WAVE. F / A chooses which
-envelope the ENV sliders edit. Right, the display shows the last parameter touched or turned. The tabs choose what the
-sliders edit: ENV, OSC (mix, FM, drift, glide, key track, drive), MOD1-3 (mode, rate,
-amount, shape, destination; tap SYNC/FREE in the display), FX (tap FX1 / FX2 / FX3 in the display; on FX3
-with a delay, tap SYNC/FREE). With the right half selected, the big knob steps through ENV, OSC, M1-M3, FX1-FX3.
+envelope the ENV sliders edit. Right, the display shows the last parameter touched or turned. The tabs (ENV, OSC, MOD1-3, FX1-3) choose what
+the sliders edit: ENV, OSC (mix, FM, drift, glide, key track, drive), MOD1-3 (mode, rate,
+amount, shape, destination; tap SYNC/FREE in the display), FX1-FX3 (on FX3 with a delay, tap SYNC/FREE in
+the display). With the right half selected, the big knob steps through ENV, OSC, M1-M3, FX1-FX3.
 
 Encoder pages: Sound, Voice, Amp EG, Filter EG, Mod 1, Mod 2, Mod 3, FX1, FX2, FX3.
 

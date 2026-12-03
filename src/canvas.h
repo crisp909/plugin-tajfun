@@ -51,6 +51,10 @@ class Canvas
     const Rect& clip() const { return clip_; }
     // Text in the template's own 5 x 7 pixel font, each font pixel drawn as scale x scale. Returns the x after it.
     int text(int x, int y, const char* s, int scale, uint32_t argb);
+    // Text with each of the font's five columns given its own width in pixels (rows rowScale high), for labels
+    // that must be narrower than scale 2 but as tall; gap is the space between letters.
+    int textColumns(int x, int y, const char* s, const int cols[5], int rowScale, int gap, uint32_t argb);
+    static int textColumnsWidth(const char* s, const int cols[5], int gap);
     static int textHeight(int scale) { return 7 * scale; }
 
   private:

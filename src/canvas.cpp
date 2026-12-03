@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "canvas.h"
 
+#include <cstring>
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -152,6 +154,31 @@ const Glyph* glyph(char c)
     return glyph('?');
 }
 } // namespace
+
+int Canvas::textColumns(int x, int y, const char* s, const int cols[5], int rowScale, int gap, uint32_t c)
+{
+    for (; *s; ++s)
+    {
+        const Glyph* g = glyph(*s);
+        int cx = x;
+        for (int col = 0; col < 5; ++col)
+        {
+            for (int row = 0; row < 7; ++row)
+                if (g->rows[row][col] == '#')
+                    fill({cx, y + row * rowScale, cols[col], rowScale}, c);
+            cx += cols[col];
+        }
+        x = cx + gap;
+    }
+    return x;
+}
+
+int Canvas::textColumnsWidth(const char* s, const int cols[5], int gap)
+{
+    const int glyphW = cols[0] + cols[1] + cols[2] + cols[3] + cols[4];
+    const int n = static_cast<int>(std::strlen(s));
+    return n > 0 ? n * (glyphW + gap) - gap : 0;
+}
 
 int Canvas::text(int x, int y, const char* s, int scale, uint32_t c)
 {

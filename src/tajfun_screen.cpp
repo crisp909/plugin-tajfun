@@ -51,14 +51,18 @@ constexpr int kWaveCx = 252, kWaveCy = 104, kWaveR = 58;
 const Rect kWaveRect = {158, 6, 190, 146};
 const Rect kToggleRect = {430, 200, 52, 70};
 const Rect kDisplayRect = {502, 10, 266, 92};
-const Rect kTabsRect = {502, 110, 266, 28};
+const Rect kTabsRect = {492, 110, 286, 28}; // the right card's full width: as much room per tab as there is
 const Rect kSlidersRect = {494, 144, 282, 141};
 const Rect kWaveLabelRect = {212, 152, 84, 32}; // under the selector, between CUTOFF and TUNE 2
 const Rect kLeftMarkRect = {0, 0, 486, 5};      // the bar that shows which half is selected
 const Rect kRightMarkRect = {490, 0, 290, 5};
 constexpr int kSplitX = 488;                    // touches left of this belong to the left half
-const char* const kPageNames[TajScreen::kPages] = {"ENV", "OSC", "M1", "M2", "M3", "FX"};
-constexpr int kTabStep = 45, kTabW = 41; // six tabs across the display's width
+// Eight tabs: the five pages, then the FX page once per slot.
+constexpr int kTabCount = 8;
+const char* const kTabNames[kTabCount] = {"ENV", "OSC", "MOD1", "MOD2", "MOD3", "FX1", "FX2", "FX3"};
+// The tab labels: the 5 x 7 font with its columns 2, 1, 1, 1, 2 pixels wide and rows 2 high, so "MOD1" fits a
+// 35-pixel tab at the height of the other labels.
+constexpr int kTabCols[5] = {2, 1, 1, 1, 2};
 
 int tw(const char* s, int scale)
 {
@@ -308,7 +312,7 @@ uint64_t TajScreen::signature(Element e) const
     case kEgToggle:
         return mixHash(h, static_cast<uint64_t>(editAmp_));
     case kTabs:
-        return mixHash(h, static_cast<uint64_t>(page_));
+        return mixHash(h, static_cast<uint64_t>(page_ * 4 + fxSlot_));
     case kLeftMark:
     case kRightMark:
     case kWaveLabel:
@@ -538,13 +542,6 @@ void TajScreen::draw(Canvas& c, Element e)
             const clap_id typeId = fxSlot_ == 0 ? kFx1Type : fxSlot_ == 1 ? kFx2Type : kFx3Type;
             text(typeId, a, sizeof a);
             c.text(r.x + 12, r.y + 18, a, 2, kDim);
-            for (int i = 0; i < 3; ++i)
-            {
-                const Rect chip = {r.x + r.w - 134 + i * 42, r.y + 14, 38, 20};
-                const char t[4] = {'F', 'X', static_cast<char>('1' + i), 0};
-                c.fill(chip, i == fxSlot_ ? kLime : kUnlit);
-                centred(c, chip.x + 19, chip.y + 3, t, 2, i == fxSlot_ ? kScreen : kDim);
-            }
             // The parameter last touched in this slot, or its mix.
             const clap_id first = typeId, last = fxSlot_ == 0 ? kFx1Mix : fxSlot_ == 1 ? kFx2Mix : kFx3Sync;
             const clap_id shown = focus_ >= first && focus_ <= last ? focus_ : last == kFx3Sync ? kFx3Mix : last;
@@ -576,7 +573,7 @@ void TajScreen::draw(Canvas& c, Element e)
             text(modParam(m, kMfDest), dest, sizeof dest);
             text(modParam(m, kMfAmount), amt, sizeof amt);
             text(modParam(m, kMfMode), b, sizeof b);
-            std::snprintf(a, sizeof a, "MOD %d  %s  %s", m + 1, b, rate);
+            std::snprintf(a, sizeof a, "%s  %s", b, rate); // the tab already says which MOD
             c.text(r.x + 12, r.y + 18, a, 2, kDim);
             if (char* pc = std::strstr(amt, " %"))
                 *pc = 0; // the display is narrow: "+45" reads as a percentage here
@@ -584,9 +581,14 @@ void TajScreen::draw(Canvas& c, Element e)
             c.text(r.x + 12, r.y + 44, a, 3, kInk);
             // SYNC / FREE: tap to switch (only meaningful outside ENV mode).
             const bool sync = synth_.value(tajIndex(modParam(m, kMfSync))) >= 0.5;
-            const Rect chip = {r.x + r.w - 66, r.y + 14, 56, 20};
-            c.fill(chip, sync ? kLime : kUnlit);
-            centred(c, chip.x + chip.w / 2, chip.y + 3, sync ? "SYNC" : "FREE", 2, sync ? kScreen : kDim);
+            const bool envMode = synth_.value(tajIndex(modParam(m, kMfMode))) > 0.5 &&
+                                 synth_.value(tajIndex(modParam(m, kMfMode))) < 1.5;
+            if (! envMode) // an envelope's time is never synced
+            {
+                const Rect chip = {r.x + r.w - 66, r.y + 14, 56, 20};
+                c.fill(chip, sync ? kLime : kUnlit);
+                centred(c, chip.x + chip.w / 2, chip.y + 3, sync ? "SYNC" : "FREE", 2, sync ? kScreen : kDim);
+            }
         }
         else
         {
@@ -616,13 +618,15 @@ void TajScreen::draw(Canvas& c, Element e)
     }
     case kTabs:
     {
-        for (int i = 0; i < kPages; ++i)
+        const int current = page_ == kPgFx ? kPgFx + fxSlot_ : page_;
+        for (int i = 0; i < kTabCount; ++i)
         {
-            const Rect t = {r.x + i * kTabStep, r.y, kTabW, r.h};
-            const bool on = i == page_;
+            const int x0 = r.x + i * r.w / kTabCount, x1 = r.x + (i + 1) * r.w / kTabCount - 1;
+            const Rect t = {x0, r.y, x1 - x0, r.h};
+            const bool on = i == current;
             c.fill(t, on ? kLime : kUnlit);
-            const int scale = tw(kPageNames[i], 2) > t.w - 4 ? 1 : 2;
-            centred(c, t.x + t.w / 2, t.y + (t.h - 7 * scale) / 2, kPageNames[i], scale, on ? kScreen : kDim);
+            const int w = Canvas::textColumnsWidth(kTabNames[i], kTabCols, 1);
+            c.textColumns(t.x + (t.w - w + 1) / 2, t.y + 7, kTabNames[i], kTabCols, 2, 1, on ? kScreen : kDim);
         }
         break;
     }
@@ -789,19 +793,15 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
     }
     if (rect_[kTabs].contains(x, y))
     {
-        showPage(static_cast<Page>(std::clamp((x - rect_[kTabs].x) / kTabStep, 0, kPages - 1)));
+        const int i = std::clamp((x - rect_[kTabs].x) * kTabCount / rect_[kTabs].w, 0, kTabCount - 1);
+        if (i >= kPgFx)
+            fxSlot_ = i - kPgFx;
+        showPage(static_cast<Page>(std::min(i, static_cast<int>(kPgFx))));
         return true;
     }
     if (rect_[kDisplay].contains(x, y) && page_ == kPgFx)
     {
         const Rect& r = rect_[kDisplay];
-        if (y < r.y + 40 && x >= r.x + r.w - 136)
-        {
-            fxSlot_ = std::clamp((x - (r.x + r.w - 136)) / 42, 0, 2);
-            focus_ = 0;
-            synth_.suggestPage(remotePageIndex());
-            return true;
-        }
         const int t3 = static_cast<int>(synth_.value(tajIndex(kFx3Type)) + 0.5);
         if (fxSlot_ == 2 && (t3 == kDelay || t3 == kPingPong) && y >= r.y + 56 && x >= r.x + r.w - 76)
         {
@@ -813,7 +813,9 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
     if (rect_[kDisplay].contains(x, y) && page_ >= kPgMod1 && page_ <= kPgMod3)
     {
         const Rect& r = rect_[kDisplay];
-        if (x >= r.x + r.w - 76 && y < r.y + 44)
+        const double mode = synth_.value(tajIndex(modParam(page_ - kPgMod1, kMfMode)));
+        const bool envMode = mode > 0.5 && mode < 1.5;
+        if (! envMode && x >= r.x + r.w - 76 && y < r.y + 44)
         {
             const clap_id id = modParam(page_ - kPgMod1, kMfSync);
             synth_.editFromScreen(tajIndex(id), synth_.value(tajIndex(id)) >= 0.5 ? 0 : 1, G::Single);
