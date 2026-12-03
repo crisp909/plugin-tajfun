@@ -148,6 +148,26 @@ void waveIcon(Canvas& c, int x, int y, int k, uint32_t col)
     }
 }
 
+uint32_t mixColour(uint32_t a, uint32_t b, float t)
+{
+    auto ch = [&](int sh) {
+        return static_cast<uint32_t>(((a >> sh) & 255) * (1.0f - t) + ((b >> sh) & 255) * t + 0.5f) << sh;
+    };
+    return 0xFF000000u | ch(16) | ch(8) | ch(0);
+}
+
+// The modulator (0..2) a parameter belongs to, or -1.
+int modOf(clap_id id)
+{
+    if (id >= kM1Mode && id < kM1Mode + 18)
+        return static_cast<int>(id - kM1Mode) / 6;
+    if (id >= kModExt && id < kModExt + 15)
+        return static_cast<int>(id - kModExt) / 5;
+    if (id >= kStep && id <= kLastParam)
+        return static_cast<int>(id - kStep) / kSteps;
+    return -1;
+}
+
 uint64_t mixHash(uint64_t h, uint64_t v)
 {
     h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
@@ -222,6 +242,11 @@ void TajScreen::open(int width, int height)
     synth_.screenRendered();
 }
 
+int TajScreen::selectedStep(int m) const
+{
+    return std::clamp(static_cast<int>(synth_.value(tajIndex(modParam(m, kMfP2))) * 15 + 0.5), 0, kSteps - 1);
+}
+
 int TajScreen::wcy() const
 {
     return kWaveCy0 + dy_[kWaveSel];
@@ -271,7 +296,7 @@ int TajScreen::sliders(Slider* out) const
     case kPgVoice:
         out[0] = {kOscMix, "MIX"};
         out[1] = {kFmAmount, "FM"};
-        out[2] = {kDrift, "DFT"};
+        out[2] = {kFfm, "FFM"};
         out[3] = {kGlide, "GLD"};
         out[4] = {kKeyTrack, "KEY"};
         out[5] = {kDrive, "DRV"};
@@ -298,12 +323,15 @@ int TajScreen::sliders(Slider* out) const
     }
     default:
     {
+        // The source's three parameters, then the selected route's DEST and LVL. In STEP mode the third slider is
+        // VAL: the value of the step the second one picks.
         const int m = page_ - kPgMod1;
-        out[0] = {modParam(m, kMfMode), "MODE"};
-        out[1] = {modParam(m, kMfRate), "RATE"};
-        out[2] = {modParam(m, kMfAmount), "AMT"};
-        out[3] = {modParam(m, kMfShape), "SHP"};
-        out[4] = {modParam(m, kMfDest), "DEST"};
+        const int mode = static_cast<int>(synth_.value(tajIndex(modParam(m, kMfMode))) + 0.5);
+        out[0] = {modParam(m, kMfP1), modSourceLabel(mode, 0)};
+        out[1] = {modParam(m, kMfP2), modSourceLabel(mode, 1)};
+        out[2] = {mode == Modulator::Step ? stepParam(m, selectedStep(m)) : modParam(m, kMfP3), modSourceLabel(mode, 2)};
+        out[3] = {routeDest(m, route_[m]), "DEST"};
+        out[4] = {routeLevel(m, route_[m]), "LVL"};
         return 5;
     }
     }
@@ -370,8 +398,17 @@ uint64_t TajScreen::signature(Element e) const
         if (focus_)
             val(focus_);
         if (page_ >= kPgMod1 && page_ <= kPgMod3)
+        {
+            const int m = page_ - kPgMod1;
             for (int f = 0; f < static_cast<int>(kModFields); ++f)
-                val(modParam(page_ - kPgMod1, f));
+                val(modParam(m, f));
+            for (int i = 0; i < kSteps; ++i)
+                val(stepParam(m, i));
+            h = mixHash(h, static_cast<uint64_t>(route_[m] + 7));
+        }
+        if (page_ == kPgVoice)
+            for (clap_id id : {kWave, kLegato, kGlideMode})
+                val(id);
         if (page_ == kPgFx)
         {
             h = mixHash(h, static_cast<uint64_t>(fxSlot_));
@@ -388,6 +425,8 @@ uint64_t TajScreen::signature(Element e) const
         Slider s[6];
         const int n = sliders(s);
         h = mixHash(h, static_cast<uint64_t>(page_ * 2 + editAmp_ + fxSlot_ * 64));
+        if (page_ >= kPgMod1 && page_ <= kPgMod3)
+            val(modParam(page_ - kPgMod1, kMfMode)); // the labels follow the mode
         for (int i = 0; i < n; ++i)
             h = mixHash(h, static_cast<uint64_t>(s[i].label[0] * 256 + s[i].label[1]));
         for (int i = 0; i < n; ++i)
@@ -530,7 +569,9 @@ void TajScreen::draw(Canvas& c, Element e)
     {
     case kWaveSel:
     {
-        const int sel = static_cast<int>(synth_.value(tajIndex(kWave)) + 0.5);
+        // WAVE fades between positions: each segment (and icon) is lit as much as its position sounds.
+        const double pos = synth_.value(tajIndex(kWave));
+        auto weight = [&](int i) { return static_cast<float>(std::max(0.0, 1.0 - std::fabs(pos - i))); };
         gfx::disc(c, kWaveCx, wcy(), kWaveR + 8, kPanel); // erase only the ring, the cap and the icons
         for (int i = 0; i < kWaveModes; ++i)
         {
@@ -542,16 +583,17 @@ void TajScreen::draw(Canvas& c, Element e)
         for (int i = 0; i < kWaveModes; ++i)
         {
             const double t0 = static_cast<double>(i) / kWaveModes + 0.012, t1 = static_cast<double>(i + 1) / kWaveModes - 0.012;
-            arc(c, kWaveCx, wcy(), kWaveR, t0, t1, i == sel ? kLime : kWell, 12);
-            arc(c, kWaveCx, wcy(), kWaveR - 5, t0, t1, i == sel ? kLime : kWell, 4);
+            const uint32_t ring = mixColour(kWell, kLime, weight(i));
+            arc(c, kWaveCx, wcy(), kWaveR, t0, t1, ring, 12);
+            arc(c, kWaveCx, wcy(), kWaveR - 5, t0, t1, ring, 4);
             const double ang = M_PI * 0.75 + M_PI * 1.5 * (i + 0.5) / kWaveModes;
             waveIcon(c, kWaveCx + static_cast<int>((kWaveR + 24) * std::cos(ang) * gfx::circleX()) - 13,
-                     wcy() + static_cast<int>((kWaveR + 22) * std::sin(ang)) - 7, i, i == sel ? kLime : kDim);
+                     wcy() + static_cast<int>((kWaveR + 22) * std::sin(ang)) - 7, i, mixColour(kDim, kLime, weight(i)));
         }
         gfx::disc(c, kWaveCx, wcy(), kWaveR - 14, kCapRim);
         gfx::disc(c, kWaveCx, wcy(), kWaveR - 19, kCap);
         gfx::disc(c, kWaveCx - 8 * gfx::circleX(), wcy() - 8, (kWaveR - 19) / 2.0f, kCapHi);
-        const double ang = M_PI * 0.75 + M_PI * 1.5 * (sel + 0.5) / kWaveModes;
+        const double ang = M_PI * 0.75 + M_PI * 1.5 * (pos + 0.5) / kWaveModes;
         gfx::capsule(c, kWaveCx + 10 * std::cos(ang) * gfx::circleX(), wcy() + 10 * std::sin(ang),
                      kWaveCx + (kWaveR - 23) * std::cos(ang) * gfx::circleX(),
                      wcy() + (kWaveR - 23) * std::sin(ang), 4.0f, kPointer);
@@ -582,11 +624,10 @@ void TajScreen::draw(Canvas& c, Element e)
         c.fill({r.x, r.y + r.h - 6, r.w, 6}, kLime);
         const bool modPage = page_ >= kPgMod1 && page_ <= kPgMod3;
         const int m = page_ - kPgMod1;
-        const bool focusOnPage = (modPage && focus_ >= modParam(m, 0) && focus_ <= modParam(m, kMfSync)) ||
-                                 (page_ == kPgFx && focus_ >= kFx1Type);
+        const bool focusOnPage = (modPage && modOf(focus_) == m) || (page_ == kPgFx && focus_ >= kFx1Type && focus_ <= kFx3Sync);
         // A parameter's name for the display: the FX ones as the algorithm names them.
         auto nameOf = [&](clap_id id, char* out, uint32_t size) {
-            if (id > kFx1Type && id <= kLastParam && id != kFx2Type && id != kFx3Type && id != kFx3Sync)
+            if (id > kFx1Type && id <= kFx3Sync && id != kFx2Type && id != kFx3Type && id != kFx3Sync)
             {
                 const clap_id typeId = id < kFx2Type ? kFx1Type : id < kFx3Type ? kFx2Type : kFx3Type;
                 const int slot = id < kFx2Type ? 1 : id < kFx3Type ? 2 : 3;
@@ -628,27 +669,73 @@ void TajScreen::draw(Canvas& c, Element e)
         }
         else if (modPage)
         {
-            char rate[24], dest[24], amt[24];
-            text(modParam(m, kMfRate), rate, sizeof rate);
-            text(modParam(m, kMfDest), dest, sizeof dest);
-            text(modParam(m, kMfAmount), amt, sizeof amt);
+            // Header: "< LFO >" (tap the left or right of it to change the source) and the sync mode (tap: next).
+            const int mode = static_cast<int>(synth_.value(tajIndex(modParam(m, kMfMode))) + 0.5);
             text(modParam(m, kMfMode), b, sizeof b);
-            std::snprintf(a, sizeof a, "%s  %s", b, rate); // the tab already says which MOD
-            c.text(r.x + 12, r.y + 18, a, 2, kDim);
-            if (char* pc = std::strstr(amt, " %"))
-                *pc = 0; // the display is narrow: "+45" reads as a percentage here
-            std::snprintf(a, sizeof a, ">%s %s", dest, amt);
-            c.text(r.x + 12, r.y + 44, a, 3, kInk);
-            // SYNC / FREE: tap to switch (only meaningful outside ENV mode).
-            const bool sync = synth_.value(tajIndex(modParam(m, kMfSync))) >= 0.5;
-            const bool envMode = synth_.value(tajIndex(modParam(m, kMfMode))) > 0.5 &&
-                                 synth_.value(tajIndex(modParam(m, kMfMode))) < 1.5;
-            if (! envMode) // an envelope's time is never synced
+            std::snprintf(a, sizeof a, "< %s >", b);
+            c.text(r.x + 12, r.y + 12, a, 2, kInk);
+            if (mode == Modulator::Lfo || mode == Modulator::Random)
             {
-                const Rect chip = {r.x + r.w - 66, r.y + 14, 56, 20};
-                c.fill(chip, sync ? kLime : kUnlit);
-                centred(c, chip.x + chip.w / 2, chip.y + 3, sync ? "SYNC" : "FREE", 2, sync ? kScreen : kDim);
+                text(modParam(m, kMfSync), b, sizeof b);
+                const Rect chip = {r.x + r.w - 92, r.y + 9, 80, 20};
+                c.fill(chip, kLime);
+                centred(c, chip.x + chip.w / 2, chip.y + 3, b, 2, kScreen);
             }
+            auto route = [&](int k, int y, bool showLetter) {
+                const int d = static_cast<int>(synth_.value(tajIndex(routeDest(m, k))) + 0.5);
+                const bool sel = k == route_[m];
+                char l[2] = {static_cast<char>('A' + k), 0};
+                if (showLetter && sel)
+                    c.fill({r.x + 6, y - 2, r.w - 12, 17}, 0xFF1D2A36);
+                c.text(r.x + 12, y + 1, l, 2, sel ? kSky : kDim);
+                c.text(r.x + 34, y + 1, kModDestNames[std::clamp(d, 0, kModDests - 1)], 2,
+                       d == kDestOff ? kUnlit : (sel ? kInk : kDim));
+                if (d != kDestOff)
+                {
+                    text(routeLevel(m, k), b, sizeof b);
+                    if (char* pc = std::strstr(b, " %"))
+                        *pc = 0; // "+45" reads as a percentage here
+                    c.text(r.x + r.w - 12 - tw(b, 2), y + 1, b, 2, sel ? kInk : kDim);
+                }
+            };
+            if (mode == Modulator::Step)
+            {
+                // The steps as bars: the active ones lit, the one being edited framed; then the selected route.
+                const int len = 1 + static_cast<int>(synth_.value(tajIndex(modParam(m, kMfP1))) * 15 + 0.5);
+                const int sel = selectedStep(m);
+                for (int i = 0; i < kSteps; ++i)
+                {
+                    const int x = r.x + 12 + i * 15, mid = r.y + 51, half = 15;
+                    const double v = synth_.value(tajIndex(stepParam(m, i)));
+                    c.fill({x, r.y + 36, 12, 31}, 0xFF12171C);
+                    c.fill({x, mid, 12, 1}, 0xFF2A3440);
+                    if (i < len)
+                    {
+                        const int hh = static_cast<int>(std::fabs(v) * half + 0.5);
+                        c.fill({x, v >= 0 ? mid - hh : mid + 1, 12, hh}, i == sel ? kSky : 0xFF4B6E8C);
+                    }
+                    if (i == sel)
+                        c.outline({x - 2, r.y + 34, 16, 35}, kInk, 1);
+                }
+                route(route_[m], r.y + 70, false);
+            }
+            else
+                for (int k = 0; k < 3; ++k)
+                    route(k, r.y + 32 + k * 17, true);
+        }
+        else if (page_ == kPgVoice)
+        {
+            c.text(r.x + 12, r.y + 12, "VOICE", 2, kDim);
+            text(kWave, b, sizeof b);
+            const int scale = tw(b, 3) <= r.w - 24 ? 3 : 2;
+            c.text(r.x + 12, r.y + (scale == 3 ? 34 : 38), b, scale, kInk);
+            const bool legato = synth_.value(tajIndex(kLegato)) >= 0.5;
+            const bool autoGlide = synth_.value(tajIndex(kGlideMode)) >= 0.5;
+            const Rect c1 = {r.x + 12, r.y + 64, 80, 18}, c2 = {r.x + 98, r.y + 64, 128, 18};
+            c.fill(c1, legato ? kLime : kUnlit);
+            centred(c, c1.x + c1.w / 2, c1.y + 2, "LEGATO", 2, legato ? kScreen : kDim);
+            c.fill(c2, autoGlide ? kLime : kUnlit);
+            centred(c, c2.x + c2.w / 2, c2.y + 2, "GLIDE AUTO", 2, autoGlide ? kScreen : kDim);
         }
         else
         {
@@ -728,19 +815,22 @@ void TajScreen::draw(Canvas& c, Element e)
 
 // ---- Input ------------------------------------------------------------------------------------------------------
 
-int TajScreen::waveAt(int32_t x, int32_t y) const
+double TajScreen::waveAt(int32_t x, int32_t y, bool* onIcon) const
 {
     const double dx = (x - kWaveCx) / gfx::circleX(), dy = y - wcy();
     const double d = std::sqrt(dx * dx + dy * dy);
     if (d > kWaveR + 40)
         return -1;
+    if (onIcon)
+        *onIcon = d > kWaveR + 8;
     double ang = std::atan2(dy, dx) - M_PI * 0.75; // 0 at the selector's start
     while (ang < 0)
         ang += 2 * M_PI;
     const double t = ang / (M_PI * 1.5);
     if (t > 1.0)
         return t < 1.165 ? kWaveModes - 1 : 0; // the gap at the bottom: the nearest end
-    return std::clamp(static_cast<int>(t * kWaveModes), 0, kWaveModes - 1);
+    // A segment's middle (where its icon is) is the position itself; between two middles, a fade.
+    return std::clamp(t * kWaveModes - 0.5, 0.0, double(kWaveModes - 1));
 }
 
 void TajScreen::beginDrag(clap_id id, int32_t x, int32_t y, bool absolute)
@@ -770,7 +860,7 @@ void TajScreen::dragTo(int32_t x, int32_t y)
 {
     if (dragWave_)
     {
-        const int w = waveAt(x, y);
+        const double w = waveAt(x, y, nullptr);
         if (w >= 0)
             synth_.editFromScreen(tajIndex(kWave), w, PluginBase::Gesture::None);
         return;
@@ -847,9 +937,12 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
     }
     if (rect_[kWaveSel].contains(x, y))
     {
-        const int w = waveAt(x, y);
+        bool onIcon = false;
+        double w = waveAt(x, y, &onIcon);
         if (w < 0)
             return false;
+        if (onIcon)
+            w = std::round(w); // a tap on an icon picks that wave exactly; a drag on the ring fades
         dragWave_ = true;
         focus(kWave);
         synth_.editFromScreen(tajIndex(kWave), w, G::Begin);
@@ -883,16 +976,54 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
     if (rect_[kDisplay].contains(x, y) && page_ >= kPgMod1 && page_ <= kPgMod3)
     {
         const Rect& r = rect_[kDisplay];
-        const double mode = synth_.value(tajIndex(modParam(page_ - kPgMod1, kMfMode)));
-        const bool envMode = mode > 0.5 && mode < 1.5;
-        if (! envMode && x >= r.x + r.w - 76 && y < r.y + 44)
+        const int m = page_ - kPgMod1;
+        const clap_id modeId = modParam(m, kMfMode);
+        const int mode = static_cast<int>(synth_.value(tajIndex(modeId)) + 0.5);
+        if (y < r.y + 30)
         {
-            const clap_id id = modParam(page_ - kPgMod1, kMfSync);
-            synth_.editFromScreen(tajIndex(id), synth_.value(tajIndex(id)) >= 0.5 ? 0 : 1, G::Single);
+            if (x >= r.x + r.w - 96) // the sync mode: FREE, KEY, BPM, BPM KEY
+            {
+                if (mode != Modulator::Lfo && mode != Modulator::Random)
+                    return true;
+                const clap_id id = modParam(m, kMfSync);
+                const int next = (static_cast<int>(synth_.value(tajIndex(id)) + 0.5) + 1) % kSyncModes;
+                synth_.editFromScreen(tajIndex(id), next, G::Single);
+            }
+            else // "< LFO >": the left of it steps back, the right forward
+            {
+                const int step = x < r.x + 40 ? -1 : 1;
+                synth_.editFromScreen(tajIndex(modeId), (mode + step + kModModes) % kModModes, G::Single);
+            }
             focus_ = 0;
             return true;
         }
-        return false;
+        if (mode == Modulator::Step)
+        {
+            if (y < r.y + 68 && x >= r.x + 10 && x < r.x + 12 + kSteps * 15) // a bar: edit that step
+            {
+                const int i = std::clamp((x - r.x - 12) / 15, 0, kSteps - 1);
+                synth_.editFromScreen(tajIndex(modParam(m, kMfP2)), i / 15.0, G::Single);
+            }
+            else if (y >= r.y + 68) // the route line: the next route
+                route_[m] = (route_[m] + 1) % 3;
+        }
+        else if (y >= r.y + 30)
+            route_[m] = std::clamp((y - (r.y + 30)) / 17, 0, 2);
+        focus_ = 0;
+        return true;
+    }
+    if (rect_[kDisplay].contains(x, y) && page_ == kPgVoice)
+    {
+        const Rect& r = rect_[kDisplay];
+        if (y >= r.y + 60)
+        {
+            if (x < r.x + 95)
+                synth_.editFromScreen(tajIndex(kLegato), synth_.value(tajIndex(kLegato)) >= 0.5 ? 0 : 1, G::Single);
+            else if (x < r.x + 230)
+                synth_.editFromScreen(tajIndex(kGlideMode), synth_.value(tajIndex(kGlideMode)) >= 0.5 ? 0 : 1,
+                                      G::Single);
+        }
+        return true;
     }
     if (rect_[kSliders].contains(x, y))
     {
@@ -924,7 +1055,9 @@ bool TajScreen::selectorTurn(int32_t delta)
     // Left half: the big knob turns WAVE, like the selector on the panel.
     const uint32_t i = tajIndex(kWave);
     const double now = synth_.value(i);
-    const double next = std::clamp(now + (delta > 0 ? 1 : delta < 0 ? -1 : 0), 0.0, double(kWaveModes - 1));
+    // Tenths of a position per click: ten clicks from one wave to the next, through the fade.
+    const double next =
+        std::clamp(std::round((now + (delta > 0 ? 0.1 : delta < 0 ? -0.1 : 0)) * 10) / 10, 0.0, double(kWaveModes - 1));
     if (next == now)
         return false;
     focus(kWave);

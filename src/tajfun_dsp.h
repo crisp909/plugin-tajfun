@@ -6,6 +6,7 @@
 
 #include "dsp.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -37,6 +38,15 @@ inline float softClip(float x)
         return -1.0f;
     const float x2 = x * x;
     return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+}
+
+// 2^x for audio-rate modulation, about 0.01 % off: the integer part in the float's exponent, a cubic for the rest.
+inline float fastExp2(float x)
+{
+    x = std::clamp(x, -60.0f, 60.0f);
+    const float fl = std::floor(x), f = x - fl;
+    const float p = 1.0f + f * (0.6960656421f + f * (0.2244943771f + f * 0.0794402760f));
+    return std::ldexp(p, static_cast<int>(fl));
 }
 
 // ---- Oscillators ------------------------------------------------------------------------------------------------
@@ -71,7 +81,22 @@ struct Osc
     // One sample of the shape at the current phase, then advance by dt (cycles per frame, 0 < dt < 0.5).
     float run(Shape s, float dt)
     {
-        const float t = phase;
+        const float y = shape(s, phase, dt);
+        advance(dt);
+        return y;
+    }
+    void advance(float dt)
+    {
+        phase += dt;
+        while (phase >= 1.0f)
+            phase -= 1.0f;
+        while (phase < 0.0f)
+            phase += 1.0f;
+    }
+    // A shape at phase t without moving: WAVE renders two neighbouring positions from the same oscillators.
+    static float shape(Shape s, float t, float dt)
+    {
+        dt = std::fabs(dt) < 1e-6f ? 1e-6f : std::fabs(dt);
         float y;
         switch (s)
         {
@@ -101,11 +126,6 @@ struct Osc
             break;
         }
         }
-        phase += dt;
-        while (phase >= 1.0f)
-            phase -= 1.0f;
-        while (phase < 0.0f)
-            phase += 1.0f;
         return y;
     }
     // A parabolic sine, cheap and smooth enough for a modulator.
@@ -159,11 +179,17 @@ struct Ladder
     float G = 0, k = 0, comp = 1;
     void tune(float cutoffHz, float resonance, float rate2x)
     {
-        const float fc = std::min(cutoffHz, 0.42f * rate2x);
-        const float g = std::tan(kPi * fc / rate2x);
-        G = g / (1.0f + g);
+        setCutoff(cutoffHz, rate2x);
         k = 4.15f * resonance;         // self-oscillates from about 0.97
         comp = 1.0f + 0.45f * k;       // gives back some of the bass that the resonance takes away
+    }
+    // The cutoff alone, cheap enough to call every frame (VCF FFM): tan by a rational approximation.
+    void setCutoff(float cutoffHz, float rate2x)
+    {
+        const float x = kPi * std::clamp(cutoffHz, 10.0f, 0.42f * rate2x) / rate2x; // < 1.32
+        const float x2 = x * x;
+        const float g = x * (15.0f - x2) / (15.0f - 6.0f * x2); // tan, within 1.5 % up to 1.32
+        G = g / (1.0f + g);
     }
     float run(float x)
     {
@@ -246,6 +272,9 @@ struct AdsrEnv
 };
 
 // ---- Modulators: LFO, envelope, random, step ----------------------------------------------------------------------
+//
+// Run at control rate. The caller works out "cycle" (the share of a cycle per tick) from the rate and the sync mode,
+// and restarts the modulator on a note when the sync mode says so.
 struct Modulator
 {
     enum Mode : uint8_t
@@ -255,99 +284,151 @@ struct Modulator
         Random,
         Step
     };
-    float phase = 0, out = 0, env = 0, from = 0, to = 0;
+    float phase = 0, out = 0, target = 0;
+    // LFO: fade time since the note, one-shot done, chaos saw's per-cycle depth and speed
+    float fadeT = 0, chaosDepth = 1, chaosSpeed = 1;
+    bool done = false;
+    // ENV
+    float env = 0;
+    uint8_t envStage = 0; // 0 idle, 1 attack, 2 decay / sustain, 3 release
     int step = 0;
     Rng rng;
-    float pattern[16];
 
     void reset(uint32_t seed)
     {
-        phase = 0;
-        env = 0;
+        phase = out = target = env = fadeT = 0;
+        chaosDepth = chaosSpeed = 1;
+        done = false;
+        envStage = 0;
         step = 0;
         rng.seed(seed);
-        for (float& p : pattern)
-            p = std::round(rng.bipolar() * 6.0f) / 6.0f; // 13 levels, musical for pitch
-        from = to = 0;
-        out = 0;
     }
-    void trigger(int mode)
+    // A new note (not legato). restart: the sync mode restarts the cycle (KEY, BPM KEY).
+    void trigger(bool restart)
     {
-        phase = 0;
+        if (restart)
+            phase = 0;
         step = 0;
-        if (mode == Env)
-            env = 0, from = 1; // from = 1: in the attack
-        if (mode == Random)
-            from = to, to = rng.bipolar();
+        fadeT = 0;
+        done = false;
+        envStage = 1;
     }
-    // One control tick. cycle: phase advance per tick (a whole cycle is 1); shape 0..1.
-    float tick(int mode, float cycle, float shape, float attackStep)
+    void release()
     {
-        switch (mode)
+        if (envStage == 1 || envStage == 2)
+            envStage = 3;
+    }
+
+    struct In
+    {
+        int mode;
+        float cycle;        // share of a cycle (LFO, RND) or of a step (STEP) per tick
+        float p1, p2, p3;   // the source's three parameters, 0..1
+        const float* steps; // STEP: 16 values, -1..1
+        float tick;         // seconds per tick
+    };
+
+    float run(const In& in)
+    {
+        switch (in.mode)
         {
         case Env:
         {
-            if (from > 0.5f)
+            // A, D/R, S: rises linearly, falls exponentially to the sustain, releases when the note does.
+            const float a = 0.001f + 9.999f * in.p1 * in.p1 * in.p1;
+            const float dr = 0.001f + 9.999f * in.p2 * in.p2 * in.p2;
+            const float k = 1.0f - std::exp(-3.0f * in.tick / dr);
+            if (envStage == 1)
             {
-                env += attackStep;
+                env += in.tick / a;
                 if (env >= 1.0f)
-                    env = 1.0f, from = 0;
+                    env = 1.0f, envStage = 2;
             }
-            else
+            else if (envStage == 2)
+                env += (in.p3 - env) * k;
+            else if (envStage == 3)
             {
-                // cycle here is the decay's share per tick; shape bends it from linear to exponential.
-                const float lin = env - cycle;
-                const float ex = env * (1.0f - 4.0f * cycle);
-                env = std::max(0.0f, lin + (ex - lin) * shape);
+                env -= env * k;
+                if (env < 1e-4f)
+                    env = 0, envStage = 0;
             }
             out = env;
             break;
         }
         case Random:
         {
-            phase += cycle;
+            phase += in.cycle;
             if (phase >= 1.0f)
             {
                 phase -= std::floor(phase);
-                from = to;
-                to = rng.bipolar();
+                // PROB: the chance that this cycle brings a new value.
+                if ((rng.bipolar() * 0.5f + 0.5f) < in.p3)
+                    target = rng.bipolar();
             }
-            // shape 0: steps (sample and hold); 1: glides over the whole cycle.
-            const float glide = std::max(1e-3f, shape);
-            const float t = std::min(1.0f, phase / glide);
-            out = from + (to - from) * t;
+            // LAG: how long the slide to the new value takes, up to a whole cycle.
+            const float lag = in.p2 * in.p2;
+            if (lag < 1e-3f)
+                out = target;
+            else
+                out += (target - out) * std::min(1.0f, in.cycle * 4.0f / lag);
             break;
         }
         case Step:
         {
-            phase += cycle;
-            const int steps = 2 + static_cast<int>(shape * 14.0f + 0.5f);
+            const int len = 1 + static_cast<int>(in.p1 * (16 - 1) + 0.5f);
+            phase += in.cycle;
             if (phase >= 1.0f)
             {
                 phase -= std::floor(phase);
-                step = (step + 1) % steps;
+                step = (step + 1) % len;
             }
-            if (step >= steps)
+            if (step >= len)
                 step = 0;
-            out = pattern[step];
+            out = in.steps[step];
             break;
         }
-        default: // LFO: sine -> triangle -> saw -> square as the shape turns
+        default: // LFO
         {
-            phase += cycle;
-            phase -= std::floor(phase);
+            if (done)
+            {
+                out = 0;
+                break;
+            }
+            phase += in.cycle * chaosSpeed;
+            if (phase >= 1.0f)
+            {
+                phase -= std::floor(phase);
+                // The chaos saw changes its height and speed every cycle.
+                chaosDepth = 0.45f + 0.55f * (rng.bipolar() * 0.5f + 0.5f);
+                chaosSpeed = 0.6f + 0.8f * (rng.bipolar() * 0.5f + 0.5f);
+                const float fade = in.p3 * 2.0f - 1.0f;
+                if (fade <= -0.98f) // FADE -100: one cycle, then silent until the next note
+                {
+                    done = true;
+                    out = 0;
+                    break;
+                }
+            }
             const float t = phase;
-            const float sine = Osc::sine(t);
-            const float tri = 4.0f * std::fabs(t - 0.5f) - 1.0f;
-            const float saw = 1.0f - 2.0f * t;
-            const float sq = t < 0.5f ? 1.0f : -1.0f;
-            const float x = shape * 3.0f;
-            if (x < 1.0f)
-                out = sine + (tri - sine) * x;
-            else if (x < 2.0f)
-                out = tri + (saw - tri) * (x - 1.0f);
-            else
-                out = saw + (sq - saw) * (x - 2.0f);
+            const float tri = 1.0f - 4.0f * std::fabs(t - 0.5f); // -1 at 0, +1 at 0.5
+            float v;
+            switch (static_cast<int>(in.p2 * 4.0f + 0.5f))
+            {
+            case 1: v = t < 0.5f ? 1.0f : -1.0f; break;                    // square
+            case 2: v = t < 0.25f ? 1.0f : -1.0f; break;                   // 25 % pulse
+            case 3: v = std::clamp(tri * 2.0f, -1.0f, 1.0f); break;        // trapezoid
+            case 4: v = (1.0f - 2.0f * t) * chaosDepth; break;             // chaos saw
+            default: v = tri; break;                                       // triangle
+            }
+            // FADE: positive fades in over up to 5 s from the note, negative fades out.
+            const float fade = in.p3 * 2.0f - 1.0f;
+            fadeT += in.tick;
+            float g = 1.0f;
+            if (fade > 0.02f)
+                g = std::min(1.0f, fadeT / (fade * 5.0f));
+            else if (fade < -0.02f && fade > -0.98f)
+                g = std::max(0.0f, 1.0f - fadeT / (-fade * 5.0f));
+            out = v * g;
             break;
         }
         }

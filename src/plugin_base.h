@@ -54,7 +54,7 @@ struct PluginDef
     uint8_t stateVersion; // the first byte of the saved state; raise it when the meaning of a saved value changes
 };
 
-constexpr uint32_t kMaxParams = 64;
+constexpr uint32_t kMaxParams = 128;
 constexpr uint32_t kMaxFrames = 64; // the largest block: hosts call activate(rate, 1, 64) (SPEC 3, Audio)
 
 // The number of parameters in a table, for PluginDef::paramCount; a table larger than kMaxParams does not compile.

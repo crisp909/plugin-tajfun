@@ -77,33 +77,80 @@ enum TajParam : clap_id
     kFx3P4,
     kFx3Mix,
     kFx3Sync,
-    kLastParam = kFx3Sync
+    // Added in 0.3: the voice's set-up (as on the original's SET page) ...
+    kFfm,        // VCO 2's triangle on the filter's cutoff
+    kMasterTune, // -100 .. +100 cents
+    kLegato,     // on: a note over a held one does not restart the envelopes
+    kGlideMode,  // ON: always; AUTO: only between overlapping notes
+    // ... each modulator's third source parameter and routes B and C (five each, see modParam) ...
+    kModExt,
+    // ... and each modulator's 16 step values (STEP mode), hidden from hosts' lists
+    kStep = kModExt + 15,
+    kLastParam = kStep + 47
 };
 constexpr uint32_t kTajParamCount = kLastParam;
-constexpr uint32_t kModFields = 6; // mode, rate, amount, shape, dest, sync
+constexpr uint32_t kModFields = 11; // see ModField
+constexpr int kSteps = 16;
 inline uint32_t tajIndex(clap_id id)
 {
     return id - 1;
 }
-inline clap_id modParam(int mod, int field)
-{
-    return kM1Mode + mod * kModFields + field;
-}
+// A modulator's fields. The first six keep the ids they had before 0.3 (the old rate, amount, shape and destination
+// became P1, route A's level, P2 and route A's destination); the rest are in the kModExt block.
 enum ModField
 {
-    kMfMode,
-    kMfRate,
-    kMfAmount,
-    kMfShape,
-    kMfDest,
-    kMfSync
+    kMfMode,  // LFO, ENV, RND, STEP
+    kMfP1,    // LFO / RND: rate; ENV: attack; STEP: length
+    kMfLvlA,  // route A: amount (-1 .. 1)
+    kMfP2,    // LFO: wave; ENV: decay / release; RND: lag; STEP: the step being edited
+    kMfDestA, // route A: destination
+    kMfSync,  // FREE, KEY, BPM, BPM KEY
+    kMfP3,    // LFO: fade; ENV: sustain; RND: probability; STEP: unused (VAL edits the step itself)
+    kMfDestB,
+    kMfLvlB,
+    kMfDestC,
+    kMfLvlC
 };
+inline clap_id modParam(int mod, int field)
+{
+    return field < 6 ? kM1Mode + mod * 6 + field : kModExt + mod * 5 + (field - 6);
+}
+inline clap_id routeDest(int mod, int route)
+{
+    return modParam(mod, route == 0 ? kMfDestA : route == 1 ? kMfDestB : kMfDestC);
+}
+inline clap_id routeLevel(int mod, int route)
+{
+    return modParam(mod, route == 0 ? kMfLvlA : route == 1 ? kMfLvlB : kMfLvlC);
+}
+inline clap_id stepParam(int mod, int step)
+{
+    return kStep + mod * kSteps + step;
+}
 
 constexpr int kWaveModes = 7;
 extern const char* const kWaveNames[kWaveModes];
 constexpr int kModModes = 4;
 extern const char* const kModModeNames[kModModes];
-constexpr int kModDests = 12;
+// Destinations: the first twelve keep their old numbers; kDestOff is "none".
+enum ModDest
+{
+    kDestPitch, kDestCutoff, kDestReson, kDestFm, kDestTune2, kDestOscMix, kDestVca, kDestDrive, kDestFx1Mix,
+    kDestFx2Mix, kDestFx3Mix, kDestHpf, kDestCv1, kDestWave, kDestFfm, kDestEgLevel, kDestFltTime, kDestAmpTime,
+    kDestM1Rate, kDestM2Rate, kDestM3Rate, kDestM1Level, kDestM2Level, kDestM3Level, kDestFx1Gain, kDestFx2P1,
+    kDestFx2P2, kDestFx3P1, kDestFx3P4, kDestOff
+};
+constexpr int kModDests = kDestOff + 1;
+enum LfoWave
+{
+    kLfoTri, kLfoSquare, kLfoPulse, kLfoTrapez, kLfoChaos, kLfoWaves
+};
+extern const char* const kLfoWaveNames[kLfoWaves];
+enum SyncMode
+{
+    kSyncFree, kSyncKey, kSyncBpm, kSyncBpmKey, kSyncModes
+};
+extern const char* const kSyncModeNames[kSyncModes];
 extern const char* const kModDestNames[kModDests];
 constexpr int kSyncDivisions = 11;
 extern const char* const kSyncNames[kSyncDivisions];
@@ -113,6 +160,7 @@ extern const char* const kFx3Names[kFx3Types];
 // What an FX parameter is called for the slot's current algorithm ("-" when unused), and whether it is bipolar
 // (its middle is zero).
 const char* fxLabel(clap_id id, int type);
+const char* modSourceLabel(int mode, int p); // a modulator source's parameter p (0..2) as the original names it
 bool fxBipolar(clap_id id, int type);
 
 struct TajPreset
@@ -200,7 +248,8 @@ class TajScreen
     void focus(clap_id id);
     double normal(clap_id id) const;                  // the value as 0..1 of its range
     void setNormal(clap_id id, double n, PluginBase::Gesture g);
-    int waveAt(int32_t x, int32_t y) const;           // the WAVE segment under a point, or -1
+    double waveAt(int32_t x, int32_t y, bool* onIcon) const; // WAVE (0..6) under a point, or -1
+    int selectedStep(int m) const;                           // STEP mode: the step VAL edits
     Rect sliderTrack(int i, int count) const;
     int wcy() const; // the WAVE selector's centre y on this canvas
     uint32_t remotePageIndex() const; // the remote-controls page for the selected section and tab
@@ -217,6 +266,7 @@ class TajScreen
     Page page_ = kPgEnv;
     Section section_ = kLeft;
     bool editAmp_ = true;
+    int route_[3] = {0, 0, 0}; // per modulator: the route (A, B, C) DEST and LVL edit
     int fxSlot_ = 0;            // the FX tab edits FX1, FX2 or FX3       // the ENV page's sliders edit the amp (true) or the filter (false) envelope
     clap_id focus_ = 0;         // the parameter the display shows; 0: the page's title
     double lastValues_[kTajParamCount] = {};
@@ -257,10 +307,11 @@ class Tajfun final : public PluginBase
     void noteOn(const clap_event_note_t& n, const clap_output_events_t* out);
     void noteOff(const clap_event_note_t& n, bool choke, const clap_output_events_t* out);
     void endNote(const Note& n, uint32_t time, const clap_output_events_t* out);
-    void startNote(const Note& n, bool retrigger);
+    void startNote(const Note& n, bool overlap); // overlap: another note is held (legato, glide AUTO)
     void render(float* left, float* right, uint32_t frames, uint32_t time, const clap_output_events_t* out);
     void control();       // control-rate update: modulators, pitch, cutoff
     void updateEnvelopes();
+    float modStep(int m, int i) const { return valueOf(stepParam(m, i)); }
     void updateStatic();
     double modCycleSeconds(int m) const;
     void updateFx();
@@ -293,6 +344,10 @@ class Tajfun final : public PluginBase
     double tempo_ = 120;
     FxChain fx_;
     float modDest_[kModDests] = {};
+    float modRateMod_[3] = {}, modLevelMod_[3] = {}; // the modulators' rates and levels, as modulated last tick
+    float wavePos_ = 2;                               // WAVE with its modulation, 0 .. 6
+    float ffmOct_ = 0, baseHz_ = 1000;                // VCF FFM depth (octaves) and the cutoff it swings around
+    float ampTimeMod_ = 0, fltTimeMod_ = 0;           // TIME modulation the envelopes were last set with
     uint32_t untilFx_ = 0;
     std::atomic<bool> gate_{false};
     TajScreen screen_{*this};

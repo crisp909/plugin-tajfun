@@ -14,8 +14,12 @@ namespace tpl
 
 const char* const kWaveNames[kWaveModes] = {"FM", "TRI+TRI", "SAW+SAW", "SQR+SQR", "SQR+TRI", "SQR+SAW", "SAW+TRI"};
 const char* const kModModeNames[kModModes] = {"LFO", "ENV", "RND", "STEP"};
-const char* const kModDestNames[kModDests] = {"PITCH",  "CUTOFF",  "RESON",   "FM",      "TUNE 2", "OSC MIX",
-                                              "VOLUME", "DRIVE",   "FX1 MIX", "FX2 MIX", "FX3 MIX", "HPF"};
+const char* const kModDestNames[kModDests] = {
+    "PITCH",   "CUTOFF",  "RESON",   "FM",      "CV2",     "OSC MIX", "VCA",     "DRIVE",   "FX1 MIX", "FX2 MIX",
+    "FX3 MIX", "HPF",     "CV1",     "WAVE",    "FFM",     "EG LVL",  "FLT T",   "AMP T",   "M1 RATE", "M2 RATE",
+    "M3 RATE", "M1 LVL",  "M2 LVL",  "M3 LVL",  "FX1 GAIN", "FX2 P1", "FX2 P2",  "FX3 P1",  "FX3 FDB", "---"};
+const char* const kLfoWaveNames[kLfoWaves] = {"TRI", "SQUARE", "PULSE", "TRAPEZ", "CHAOS"};
+const char* const kSyncModeNames[kSyncModes] = {"FREE", "KEY", "BPM", "BPM KEY"};
 const char* const kFx1Names[kFx1Types] = {"HARD CLIP", "FOLDBACK", "S-CURVE", "TRI CLIP", "SHRED", "BIT CRUSH"};
 const char* const kFx2Names[kFx2Types] = {"CHORUS", "ENSEMBLE", "FLANGER", "PHASER", "PITCH"};
 const char* const kFx3Names[kFx3Types] = {"DELAY", "PING PONG", "LARGE VERB", "SOFT VERB", "CLOUD"};
@@ -75,10 +79,10 @@ constexpr uint32_t kChokeFrames = 64;
 // ---- Value mappings ---------------------------------------------------------------------------------------------
 double envSeconds(double v) { return 0.001 + 9.999 * v * v * v; } // 1 ms .. 10 s
 double envValue(double s) { return std::cbrt(std::max(0.0, (s - 0.001) / 9.999)); }
-double timeMacro(double v) { return std::exp2(3.0 * v); } // x1/8 .. x8
+// TIME: -1 makes the envelope 10 times slower, +1 six times faster (as on the original).
+double timeMacro(double v) { return v < 0 ? std::pow(10.0, -v) : std::pow(6.0, -v); }
 double glideSeconds(double v) { return 2.0 * v * v * v; }
 double freeHz(double v) { return 0.02 * std::exp2(11.0 * v); }     // 0.02 .. 41 Hz
-double envModSeconds(double v) { return 0.005 + 4.995 * (1 - v) * (1 - v) * (1 - v); } // rate up: faster
 int syncIndex(double v) { return std::clamp(static_cast<int>(v * (kSyncDivisions - 1) + 0.5), 0, kSyncDivisions - 1); }
 int stepped(double v, int count) { return std::clamp(static_cast<int>(v + 0.5), 0, count - 1); }
 
@@ -117,7 +121,14 @@ bool bipolarFromText(const char* t, double* out)
     *out = x / 100;
     return true;
 }
-void macroText(double v, char* out, uint32_t size) { std::snprintf(out, size, "x%.2f", timeMacro(v)); }
+void macroText(double v, char* out, uint32_t size)
+{
+    const double m = timeMacro(v);
+    if (m >= 1)
+        std::snprintf(out, size, "%.1fx slower", m);
+    else
+        std::snprintf(out, size, "%.1fx faster", 1 / m);
+}
 void mixText(double v, char* out, uint32_t size)
 {
     std::snprintf(out, size, "%.0f/%.0f", (1 - v) * 100, v * 100);
@@ -134,7 +145,18 @@ template <int N> bool enumFromText(const char* const (&names)[N], const char* t,
     *out = std::strtod(t, &end);
     return end != t;
 }
-void waveText(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s", kWaveNames[stepped(v, kWaveModes)]); }
+void waveText(double v, char* out, uint32_t size)
+{
+    // WAVE fades between neighbouring positions: "SAW+SAW>SQR+SQR 40%" between two of them.
+    const int a = std::clamp(static_cast<int>(v), 0, kWaveModes - 1);
+    const double f = v - a;
+    if (f < 0.02 || a == kWaveModes - 1)
+        std::snprintf(out, size, "%s", kWaveNames[a]);
+    else if (f > 0.98)
+        std::snprintf(out, size, "%s", kWaveNames[a + 1]);
+    else
+        std::snprintf(out, size, "%s>%s %.0f%%", kWaveNames[a], kWaveNames[a + 1], f * 100);
+}
 bool waveFromText(const char* t, double* out) { return enumFromText(kWaveNames, t, out); }
 void modeText(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s", kModModeNames[stepped(v, kModModes)]); }
 bool modeFromText(const char* t, double* out) { return enumFromText(kModModeNames, t, out); }
@@ -142,6 +164,22 @@ void destText(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s
 bool destFromText(const char* t, double* out) { return enumFromText(kModDestNames, t, out); }
 const char* const kSyncWords[2] = {"Free", "Sync"};
 void syncText(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s", kSyncWords[stepped(v, 2)]); }
+void syncModeText(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s", kSyncModeNames[stepped(v, kSyncModes)]); }
+bool syncModeFromText(const char* t, double* out) { return enumFromText(kSyncModeNames, t, out); }
+void centsText(double v, char* out, uint32_t size) { std::snprintf(out, size, "%+.0f cents", v); }
+const char* const kOnOff[2] = {"Off", "On"};
+void onOffText(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s", kOnOff[stepped(v, 2)]); }
+bool onOffFromText(const char* t, double* out) { return enumFromText(kOnOff, t, out); }
+const char* const kGlideModes[2] = {"On", "Auto"};
+void glideModeText(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s", kGlideModes[stepped(v, 2)]); }
+bool glideModeFromText(const char* t, double* out) { return enumFromText(kGlideModes, t, out); }
+// A pitch route's level: 0..0.9 semitones over the first 30 %, then 1..24 (as on the original).
+double pitchSemis(double lvl)
+{
+    const double a = std::fabs(lvl);
+    const double st = a <= 0.3 ? a / 0.3 * 0.9 : 1.0 + (a - 0.3) / 0.7 * 23.0;
+    return lvl < 0 ? -st : st;
+}
 bool syncFromText(const char* t, double* out) { return enumFromText(kSyncWords, t, out); }
 void fx1Text(double v, char* out, uint32_t size) { std::snprintf(out, size, "%s", kFx1Names[stepped(v, kFx1Types)]); }
 bool fx1FromText(const char* t, double* out) { return enumFromText(kFx1Names, t, out); }
@@ -158,15 +196,28 @@ using units::percentFromText;
 using units::percentText;
 
 #define TAJ_MOD_PARAMS(n, mode, dest)                                                                                   \
-    {kM1Mode + (n - 1) * 6, "Mod " #n " mode", 0, kModModes - 1, mode, kEnum, modeText, modeFromText},                  \
-        {kM1Rate + (n - 1) * 6, "Mod " #n " rate", 0, 1, 0.5, kAuto, percentText, percentFromText},                    \
-        {kM1Amount + (n - 1) * 6, "Mod " #n " amount", -1, 1, 0, kAuto, bipolarText, bipolarFromText},                 \
-        {kM1Shape + (n - 1) * 6, "Mod " #n " shape", 0, 1, 0, kAuto, percentText, percentFromText},                    \
-        {kM1Dest + (n - 1) * 6, "Mod " #n " dest", 0, kModDests - 1, dest, kEnum, destText, destFromText},              \
-        {kM1Sync + (n - 1) * 6, "Mod " #n " sync", 0, 1, 1, kEnum, syncText, syncFromText}
+    {modParam(n - 1, kMfMode), "Mod " #n " mode", 0, kModModes - 1, mode, kEnum, modeText, modeFromText},               \
+        {modParam(n - 1, kMfP1), "Mod " #n " P1", 0, 1, 0.5, kAuto, percentText, percentFromText},                    \
+        {modParam(n - 1, kMfLvlA), "Mod " #n " A level", -1, 1, 0, kAuto, bipolarText, bipolarFromText},               \
+        {modParam(n - 1, kMfP2), "Mod " #n " P2", 0, 1, 0, kAuto, percentText, percentFromText},                      \
+        {modParam(n - 1, kMfDestA), "Mod " #n " A dest", 0, kModDests - 1, dest, kEnum, destText, destFromText},       \
+        {modParam(n - 1, kMfSync), "Mod " #n " sync", 0, kSyncModes - 1, kSyncBpmKey, kEnum, syncModeText,             \
+         syncModeFromText}
+#define TAJ_MOD_EXT(n)                                                                                                  \
+    {modParam(n - 1, kMfP3), "Mod " #n " P3", 0, 1, 0.5, kAuto, percentText, percentFromText},                        \
+        {modParam(n - 1, kMfDestB), "Mod " #n " B dest", 0, kModDests - 1, kDestOff, kEnum, destText, destFromText},   \
+        {modParam(n - 1, kMfLvlB), "Mod " #n " B level", -1, 1, 0, kAuto, bipolarText, bipolarFromText},               \
+        {modParam(n - 1, kMfDestC), "Mod " #n " C dest", 0, kModDests - 1, kDestOff, kEnum, destText, destFromText},   \
+        {modParam(n - 1, kMfLvlC), "Mod " #n " C level", -1, 1, 0, kAuto, bipolarText, bipolarFromText}
+constexpr uint32_t kHiddenAuto = kAuto | CLAP_PARAM_IS_HIDDEN;
+#define TAJ_STEP(n, i) {stepParam(n - 1, i), "Mod " #n " step " #i, -1, 1, 0, kHiddenAuto, bipolarText, bipolarFromText}
+#define TAJ_STEPS(n)                                                                                                    \
+    TAJ_STEP(n, 0), TAJ_STEP(n, 1), TAJ_STEP(n, 2), TAJ_STEP(n, 3), TAJ_STEP(n, 4), TAJ_STEP(n, 5), TAJ_STEP(n, 6),    \
+        TAJ_STEP(n, 7), TAJ_STEP(n, 8), TAJ_STEP(n, 9), TAJ_STEP(n, 10), TAJ_STEP(n, 11), TAJ_STEP(n, 12),               \
+        TAJ_STEP(n, 13), TAJ_STEP(n, 14), TAJ_STEP(n, 15)
 
 const ParamInfo kTajParams[kTajParamCount] = {
-    {kWave, "Wave", 0, kWaveModes - 1, 2, kEnum, waveText, waveFromText},
+    {kWave, "Wave", 0, kWaveModes - 1, 2, kAuto, waveText, waveFromText}, // fades between the seven positions
     {kTune2, "Tune 2", 0, 24, 0, kAuto, semitoneText, nullptr},
     {kCutoff, "Cutoff", 0, 1, 0.6, kAuto, units::hzText, units::hzFromText},
     {kReson, "Reson", 0, 1, 0.25, kAuto, percentText, percentFromText},
@@ -216,16 +267,27 @@ const ParamInfo kTajParams[kTajParamCount] = {
     {kFx3P4, "FX3 param 4", 0, 1, 0.4, kAuto, percentText, percentFromText},
     {kFx3Mix, "FX3 mix", 0, 1, 0, kAuto, percentText, percentFromText},
     {kFx3Sync, "FX3 sync", 0, 1, 1, kEnum, syncText, syncFromText},
+
+    {kFfm, "VCF FFM", 0, 1, 0, kAuto, percentText, percentFromText},
+    {kMasterTune, "Master tune", -100, 100, 0, kAuto, centsText, nullptr},
+    {kLegato, "Legato", 0, 1, 1, kEnum, onOffText, onOffFromText},
+    {kGlideMode, "Glide mode", 0, 1, 0, kEnum, glideModeText, glideModeFromText},
+    TAJ_MOD_EXT(1),
+    TAJ_MOD_EXT(2),
+    TAJ_MOD_EXT(3),
+    TAJ_STEPS(1),
+    TAJ_STEPS(2),
+    TAJ_STEPS(3),
 };
 
 constexpr clap_id kNone = CLAP_INVALID_ID;
 #define TAJ_MOD_PAGE(n)                                                                                                 \
     {"Mod " #n,                                                                                                        \
-     {modParam(n - 1, kMfMode), modParam(n - 1, kMfRate), modParam(n - 1, kMfAmount), modParam(n - 1, kMfShape),      \
-      modParam(n - 1, kMfDest), modParam(n - 1, kMfSync), kNone, kNone}}
+     {modParam(n - 1, kMfMode), modParam(n - 1, kMfP1), modParam(n - 1, kMfP2), modParam(n - 1, kMfP3),                \
+      modParam(n - 1, kMfDestA), modParam(n - 1, kMfLvlA), modParam(n - 1, kMfDestB), modParam(n - 1, kMfLvlB)}}
 const RemotePage kTajPages[] = {
     {"Sound", {kWave, kTune2, kCutoff, kReson, kEgLevel, kVolume, kNone, kNone}},
-    {"Voice", {kOscMix, kFmAmount, kDrift, kGlide, kKeyTrack, kDrive, kNone, kNone}},
+    {"Voice", {kOscMix, kFmAmount, kFfm, kGlide, kKeyTrack, kDrive, kDrift, kMasterTune}},
     {"Amp EG", {kAmpA, kAmpD, kAmpS, kAmpR, kAmpVel, kAmpTime, kNone, kNone}},
     {"Filter EG", {kFltA, kFltD, kFltS, kFltR, kFltVel, kFltTime, kNone, kNone}},
     TAJ_MOD_PAGE(1),
@@ -241,7 +303,7 @@ const char* const kTajFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_
 } // namespace
 
 const clap_plugin_descriptor_t kTajDescriptor = {
-    CLAP_VERSION_INIT, "org.example.tajfun", "Tajfun", "Example", "", "", "", "0.2.3",
+    CLAP_VERSION_INIT, "org.example.tajfun", "Tajfun", "Example", "", "", "", "0.3.0",
     "A two-oscillator analog-style mono synth with a ladder filter and three modulators", kTajFeatures};
 
 namespace
@@ -260,58 +322,97 @@ const clap_plugin_t* createTajfun(const clap_host_t* host)
 
 // ---- Parameter texts that depend on other parameters -------------------------------------------------------------
 
+bool modFieldOf(clap_id id, int& m, int& field)
+{
+    if (id >= kM1Mode && id < kM1Mode + 18)
+    {
+        m = static_cast<int>(id - kM1Mode) / 6, field = static_cast<int>(id - kM1Mode) % 6;
+        return true;
+    }
+    if (id >= kModExt && id < kModExt + 15)
+    {
+        m = static_cast<int>(id - kModExt) / 5, field = 6 + static_cast<int>(id - kModExt) % 5;
+        return true;
+    }
+    return false;
+}
+
+const char* modSourceLabel(int mode, int p) // the source's parameters as the original names them
+{
+    static const char* const labels[kModModes][3] = {
+        {"RATE", "WAVE", "FADE"}, {"A", "D/R", "S"}, {"RATE", "LAG", "PROB"}, {"LEN", "STEP", "VAL"}};
+    return labels[std::clamp(mode, 0, kModModes - 1)][std::clamp(p, 0, 2)];
+}
+
 bool Tajfun::paramText(uint32_t index, double v, char* out, uint32_t size) const
 {
     const clap_id id = param(index).id;
-    if (id >= kFx1Type)
+    if (id >= kStep && id <= kLastParam)
+        return false; // bipolarText
+    if (id >= kFx1Type && id <= kFx3Sync)
         return fxText(id, v, out, size);
-    if (id < kM1Mode)
+    int m, field;
+    if (! modFieldOf(id, m, field))
         return false;
-    const int m = (id - kM1Mode) / kModFields, field = (id - kM1Mode) % kModFields;
     const int mode = stepped(valueOf(modParam(m, kMfMode)), kModModes);
-    const bool sync = valueOf(modParam(m, kMfSync)) >= 0.5f;
-    if (field == kMfRate)
+    const int sync = stepped(valueOf(modParam(m, kMfSync)), kSyncModes);
+    const bool bpm = sync == kSyncBpm || sync == kSyncBpmKey;
+    if (field == kMfLvlA || field == kMfLvlB || field == kMfLvlC)
     {
-        if (mode == Modulator::Env)
-            secondsText(envModSeconds(v), out, size);
-        else if (sync)
-            std::snprintf(out, size, "%s", kSyncNames[syncIndex(v)]);
-        else if (freeHz(v) < 1)
-            std::snprintf(out, size, "%.2f Hz", freeHz(v));
+        const int route = field == kMfLvlA ? 0 : field == kMfLvlB ? 1 : 2;
+        const int dest = stepped(valueOf(routeDest(m, route)), kModDests);
+        if (dest == kDestPitch || dest == kDestCv1 || dest == kDestTune2)
+            std::snprintf(out, size, std::fabs(pitchSemis(v)) >= 1 ? "%+.1f st" : "%+.2f st", pitchSemis(v));
         else
-            std::snprintf(out, size, "%.1f Hz", freeHz(v));
+            bipolarText(v, out, size);
         return true;
     }
-    if (field == kMfShape)
+    if (field != kMfP1 && field != kMfP2 && field != kMfP3)
+        return false;
+    const int p = field == kMfP1 ? 0 : field == kMfP2 ? 1 : 2;
+    switch (mode)
     {
-        switch (mode)
+    case Modulator::Lfo:
+    case Modulator::Random:
+        if (p == 0)
         {
-        case Modulator::Lfo:
-        {
-            static const char* const names[4] = {"Sine", "Tri", "Saw", "Square"};
-            const double x = v * 3;
-            const int a = std::min(2, static_cast<int>(x));
-            const double f = x - a;
-            if (f < 0.05)
-                std::snprintf(out, size, "%s", names[a]);
-            else if (f > 0.95)
-                std::snprintf(out, size, "%s", names[a + 1]);
+            if (bpm)
+                std::snprintf(out, size, "%s", kSyncNames[syncIndex(v)]);
+            else if (freeHz(v) < 1)
+                std::snprintf(out, size, "%.2f Hz", freeHz(v));
             else
-                std::snprintf(out, size, "%s>%s", names[a], names[a + 1]);
-            return true;
+                std::snprintf(out, size, "%.1f Hz", freeHz(v));
         }
-        case Modulator::Env:
-            std::snprintf(out, size, "Curve %.0f %%", v * 100);
-            return true;
-        case Modulator::Random:
-            std::snprintf(out, size, "Smooth %.0f %%", v * 100);
-            return true;
-        default:
-            std::snprintf(out, size, "%d steps", 2 + static_cast<int>(v * 14 + 0.5));
-            return true;
+        else if (mode == Modulator::Lfo && p == 1)
+            std::snprintf(out, size, "%s", kLfoWaveNames[std::clamp(static_cast<int>(v * 4 + 0.5), 0, kLfoWaves - 1)]);
+        else if (mode == Modulator::Lfo)
+        {
+            const double f = v * 2 - 1;
+            if (f <= -0.98)
+                std::snprintf(out, size, "One shot");
+            else if (std::fabs(f) < 0.02)
+                std::snprintf(out, size, "Off");
+            else
+                std::snprintf(out, size, "%s %.1f s", f > 0 ? "In" : "Out", std::fabs(f) * 5);
         }
+        else
+            percentText(v, out, size); // LAG, PROB
+        return true;
+    case Modulator::Env:
+        if (p == 2)
+            percentText(v, out, size);
+        else
+            secondsText(envSeconds(v), out, size);
+        return true;
+    default: // STEP
+        if (p == 0)
+            std::snprintf(out, size, "%d steps", 1 + static_cast<int>(v * 15 + 0.5));
+        else if (p == 1)
+            std::snprintf(out, size, "Step %d", 1 + static_cast<int>(v * 15 + 0.5));
+        else
+            std::snprintf(out, size, "-");
+        return true;
     }
-    return false;
 }
 
 bool Tajfun::fxText(clap_id id, double v, char* out, uint32_t size) const
@@ -470,30 +571,42 @@ void Tajfun::updateFx()
     s.type1 = stepped(valueOf(kFx1Type), kFx1Types);
     s.cut = valueOf(kFx1Cut);
     if (s.cut > 0.001f)
-        s.cut = std::clamp(s.cut + modDest_[11] / 3.0f, 0.002f, 1.0f); // HPF: about +/-3 octaves per full amount
-    s.gain = valueOf(kFx1Gain);
+        s.cut = std::clamp(s.cut + modDest_[kDestHpf] / 3.0f, 0.002f, 1.0f); // HPF: about +/-3 octaves per full amount
+    s.gain = std::clamp(valueOf(kFx1Gain) + modDest_[kDestFx1Gain], 0.0f, 1.0f);
     s.level = valueOf(kFx1Level);
-    s.mix1 = std::clamp(valueOf(kFx1Mix) + modDest_[8], 0.0f, 1.0f);
+    s.mix1 = std::clamp(valueOf(kFx1Mix) + modDest_[kDestFx1Mix], 0.0f, 1.0f);
     s.type2 = stepped(valueOf(kFx2Type), kFx2Types);
     for (int i = 0; i < 4; ++i)
     {
         const clap_id id = kFx2P1 + i;
-        s.p2[i] = fxBipolar(id, s.type2) ? bi(valueOf(id)) : valueOf(id);
+        float v = valueOf(id);
+        if (i == 0)
+            v += modDest_[kDestFx2P1];
+        if (i == 1)
+            v += modDest_[kDestFx2P2];
+        v = std::clamp(v, 0.0f, 1.0f);
+        s.p2[i] = fxBipolar(id, s.type2) ? bi(v) : v;
     }
-    s.mix2 = std::clamp(valueOf(kFx2Mix) + modDest_[9], 0.0f, 1.0f);
+    s.mix2 = std::clamp(valueOf(kFx2Mix) + modDest_[kDestFx2Mix], 0.0f, 1.0f);
     s.type3 = stepped(valueOf(kFx3Type), kFx3Types);
     for (int i = 0; i < 4; ++i)
     {
         const clap_id id = kFx3P1 + i;
-        s.p3[i] = fxBipolar(id, s.type3) ? bi(valueOf(id)) : valueOf(id);
+        float v = valueOf(id);
+        if (i == 0)
+            v += modDest_[kDestFx3P1];
+        if (i == 3)
+            v += modDest_[kDestFx3P4];
+        v = std::clamp(v, 0.0f, 1.0f);
+        s.p3[i] = fxBipolar(id, s.type3) ? bi(v) : v;
     }
-    s.mix3 = std::clamp(valueOf(kFx3Mix) + modDest_[10], 0.0f, 1.0f);
+    s.mix3 = std::clamp(valueOf(kFx3Mix) + modDest_[kDestFx3Mix], 0.0f, 1.0f);
     const bool sync = valueOf(kFx3Sync) >= 0.5f;
     auto time = [&](float v) {
         const double sec = sync ? kDelayBeats[delayIndex(v)] * 60.0 / std::max(20.0, tempo_) : delaySeconds(v);
         return static_cast<float>(std::min(1.0, sec)); // as on the original: at most one second
     };
-    s.timeL = time(valueOf(kFx3P1));
+    s.timeL = time(std::clamp(valueOf(kFx3P1) + modDest_[kDestFx3P1], 0.0f, 1.0f));
     s.timeR = time(valueOf(kFx3P2));
     fx_.set(s);
 }
@@ -501,7 +614,8 @@ void Tajfun::updateFx()
 void Tajfun::updateEnvelopes()
 {
     const float rate = static_cast<float>(sampleRate_);
-    const double am = timeMacro(valueOf(kAmpTime)), fm = timeMacro(valueOf(kFltTime));
+    const double am = timeMacro(std::clamp(valueOf(kAmpTime) + ampTimeMod_, -1.0f, 1.0f));
+    const double fm = timeMacro(std::clamp(valueOf(kFltTime) + fltTimeMod_, -1.0f, 1.0f));
     ampEnv_.set(envSeconds(valueOf(kAmpA)) * am, envSeconds(valueOf(kAmpD)) * am, valueOf(kAmpS),
                 envSeconds(valueOf(kAmpR)) * am, rate);
     fltEnv_.set(envSeconds(valueOf(kFltA)) * fm, envSeconds(valueOf(kFltD)) * fm, valueOf(kFltS),
@@ -539,8 +653,9 @@ void Tajfun::onParamChanged(uint32_t index, double v)
 
 double Tajfun::modCycleSeconds(int m) const
 {
-    const double rate = valueOf(modParam(m, kMfRate));
-    if (valueOf(modParam(m, kMfSync)) >= 0.5f)
+    const double rate = valueOf(modParam(m, kMfP1));
+    const int sync = stepped(valueOf(modParam(m, kMfSync)), kSyncModes);
+    if (sync == kSyncBpm || sync == kSyncBpmKey)
         return kSyncBeats[syncIndex(rate)] * 60.0 / std::max(20.0, tempo_);
     return 1.0 / freeHz(rate);
 }
@@ -567,15 +682,19 @@ void Tajfun::endNote(const Note& n, uint32_t time, const clap_output_events_t* o
     out->try_push(out, &end.header);
 }
 
-void Tajfun::startNote(const Note& n, bool retrigger)
+void Tajfun::startNote(const Note& n, bool overlap)
 {
     const bool wasOn = voiceOn_;
+    const bool legato = overlap && valueOf(kLegato) >= 0.5f;
+    const bool glideAuto = valueOf(kGlideMode) >= 0.5f;
     sounding_ = n;
     pitchTarget_ = n.key;
-    if (! wasOn || glideCoef_ >= 1.0f)
+    // Glide ON: from the last pitch whenever the voice still sounds; AUTO: only between overlapping notes.
+    const bool glide = glideCoef_ < 1.0f && wasOn && (! glideAuto || overlap);
+    if (! glide)
         pitch_ = pitchTarget_;
-    if (! retrigger)
-        return;
+    if (legato)
+        return; // the envelopes and modulators carry on
     velocity_ = n.velocity;
     if (! wasOn)
     {
@@ -589,12 +708,18 @@ void Tajfun::startNote(const Note& n, bool retrigger)
         osc1_.phase = (r.bipolar() + 1) * 0.5f;
         osc2_.phase = (r.bipolar() + 1) * 0.5f;
         for (int m = 0; m < 3; ++m)
+        {
             mods_[m].reset(seed * 7 + m);
+            modRateMod_[m] = modLevelMod_[m] = 0;
+        }
         ladder_.clear();
         prevIn_ = 0;
     }
     for (int m = 0; m < 3; ++m)
-        mods_[m].trigger(stepped(valueOf(modParam(m, kMfMode)), kModModes));
+    {
+        const int sync = stepped(valueOf(modParam(m, kMfSync)), kSyncModes);
+        mods_[m].trigger(sync == kSyncKey || sync == kSyncBpmKey);
+    }
     ampEnv_.gateOn();
     fltEnv_.gateOn();
     choking_ = false;
@@ -609,7 +734,7 @@ void Tajfun::noteOn(const clap_event_note_t& n, const clap_output_events_t* out)
     if (n.key < 0 || n.key > 127)
         return;
     const Note note{n.port_index, n.channel, n.key, n.note_id, static_cast<float>(n.velocity)};
-    const bool legato = held_ > 0 && voiceOn_ && ! choking_;
+    const bool overlap = held_ > 0 && voiceOn_ && ! choking_;
     if (voiceOn_ && held_ == 0)
         endNote(sounding_, n.header.time, out); // a releasing note gives its voice to the new one
     if (held_ == kStack)
@@ -619,7 +744,7 @@ void Tajfun::noteOn(const clap_event_note_t& n, const clap_output_events_t* out)
         --held_;
     }
     stack_[held_++] = note;
-    startNote(note, ! legato);
+    startNote(note, overlap);
 }
 
 void Tajfun::noteOff(const clap_event_note_t& n, bool choke, const clap_output_events_t* out)
@@ -647,7 +772,7 @@ void Tajfun::noteOff(const clap_event_note_t& n, bool choke, const clap_output_e
         if (held_ > 0)
         {
             endNote(sounding_, time, out);
-            startNote(stack_[held_ - 1], false); // back to the previous held note, legato
+            startNote(stack_[held_ - 1], true); // back to the previous held note
             return;
         }
         if (choke)
@@ -659,6 +784,8 @@ void Tajfun::noteOff(const clap_event_note_t& n, bool choke, const clap_output_e
         {
             ampEnv_.gateOff();
             fltEnv_.gateOff();
+            for (auto& mod : mods_)
+                mod.release(); // a modulator in ENV mode releases with the note
         }
         gate_.store(false, std::memory_order_relaxed);
         return;
@@ -732,55 +859,83 @@ void Tajfun::control()
     const float rate = static_cast<float>(sampleRate_);
     const float ctrlRate = rate / kControlFrames;
 
-    // The three modulators, summed per destination.
+    // The three modulators, each with up to three routes, summed per destination. A modulator's rate and level can
+    // be modulated by the others (and itself): those use the values from the tick before.
     float dest[kModDests] = {};
+    const double sixteenth = 0.25 * 60.0 / std::max(20.0, tempo_);
     for (int m = 0; m < 3; ++m)
     {
-        const int mode = stepped(valueOf(modParam(m, kMfMode)), kModModes);
-        const float amount = valueOf(modParam(m, kMfAmount));
-        const float shape = valueOf(modParam(m, kMfShape));
-        float cycle;
-        if (mode == Modulator::Env)
-            cycle = static_cast<float>(1.0 / (envModSeconds(valueOf(modParam(m, kMfRate))) * ctrlRate));
-        else
-            cycle = static_cast<float>(1.0 / (modCycleSeconds(m) * ctrlRate));
-        const float v = mods_[m].tick(mode, cycle, shape, 1.0f / (0.002f * ctrlRate));
-        dest[stepped(valueOf(modParam(m, kMfDest)), kModDests)] += v * amount;
+        Modulator::In in;
+        in.mode = stepped(valueOf(modParam(m, kMfMode)), kModModes);
+        in.p1 = valueOf(modParam(m, kMfP1));
+        in.p2 = valueOf(modParam(m, kMfP2));
+        in.p3 = valueOf(modParam(m, kMfP3));
+        in.tick = 1.0f / ctrlRate;
+        const double seconds = in.mode == Modulator::Step ? sixteenth : modCycleSeconds(m); // STEP: one per 1/16
+        in.cycle = static_cast<float>(std::exp2(4.0 * modRateMod_[m]) / (seconds * ctrlRate));
+        float steps[kSteps];
+        for (int i = 0; i < kSteps; ++i)
+            steps[i] = modStep(m, i);
+        in.steps = steps;
+        const float v = mods_[m].run(in) * std::clamp(1.0f + modLevelMod_[m], 0.0f, 2.0f);
+        for (int r = 0; r < 3; ++r)
+        {
+            const int d = stepped(valueOf(routeDest(m, r)), kModDests);
+            if (d == kDestOff)
+                continue;
+            const float lvl = valueOf(routeLevel(m, r));
+            const bool pitch = d == kDestPitch || d == kDestCv1 || d == kDestTune2;
+            dest[d] += v * (pitch ? static_cast<float>(pitchSemis(lvl)) : lvl);
+        }
     }
-
+    for (int m = 0; m < 3; ++m)
+    {
+        modRateMod_[m] = dest[kDestM1Rate + m];
+        modLevelMod_[m] = dest[kDestM1Level + m];
+    }
     for (int d = 0; d < kModDests; ++d)
         modDest_[d] = dest[d];
 
-    // Pitch: glide, bend, modulation and the oscillators' wander.
+    // Pitch: glide, bend, master tune, modulation (in semitones) and the oscillators' wander.
     pitch_ += (pitchTarget_ - pitch_) * glideCoef_;
     const float drift = valueOf(kDrift);
     const float d1 = drift1_.tick(ctrlRate) * drift * 0.10f;
     const float d2 = drift2_.tick(ctrlRate) * drift * 0.14f + drift * 0.05f;
-    const float p1 = pitch_ + bend_ + dest[0] * 12.0f + d1;
-    const float p2 = pitch_ + bend_ + dest[0] * 12.0f + valueOf(kTune2) + dest[4] * 12.0f + d2;
+    const float base = pitch_ + bend_ + valueOf(kMasterTune) / 100.0f + dest[kDestPitch];
+    const float p1 = base + dest[kDestCv1] + d1;
+    const float p2 = base + valueOf(kTune2) + dest[kDestTune2] + d2;
     const auto step = [rate](float key) {
         return std::min(0.45f, 440.0f * std::exp2((key - 69.0f) / 12.0f) / rate);
     };
     step1_ = step(p1);
     step2_ = step(p2);
 
-    mix_ = std::clamp(oscMix_.value() + dest[5], 0.0f, 1.0f);
-    fmIndex_ = std::clamp(fm_.value() + dest[3], 0.0f, 1.0f) * 3.5f;
-    driveGain_ = 0.7f * (1.0f + 4.0f * std::clamp(drive_.value() + dest[7], 0.0f, 1.0f));
-    modVolume_ = std::max(0.0f, 1.0f + dest[6]);
+    wavePos_ = std::clamp(valueOf(kWave) + dest[kDestWave] * (kWaveModes - 1), 0.0f, float(kWaveModes - 1));
+    mix_ = std::clamp(oscMix_.value() + dest[kDestOscMix], 0.0f, 1.0f);
+    fmIndex_ = std::clamp(fm_.value() + dest[kDestFm], 0.0f, 1.0f) * 3.5f;
+    driveGain_ = 0.7f * (1.0f + 4.0f * std::clamp(drive_.value() + dest[kDestDrive], 0.0f, 1.0f));
+    modVolume_ = std::max(0.0f, 1.0f + dest[kDestVca]);
+    ffmOct_ = std::clamp(valueOf(kFfm) + dest[kDestFfm], 0.0f, 1.0f) * 3.0f; // up to +/-3 octaves
+
+    // The envelopes' TIME, when modulated: their rates are worked out again (only when it moved).
+    if (std::fabs(dest[kDestAmpTime] - ampTimeMod_) > 0.002f || std::fabs(dest[kDestFltTime] - fltTimeMod_) > 0.002f)
+    {
+        ampTimeMod_ = dest[kDestAmpTime];
+        fltTimeMod_ = dest[kDestFltTime];
+        updateEnvelopes();
+    }
 
     // Cutoff: the knob, the filter envelope (scaled by velocity), key tracking and modulation, in octaves.
     const float velScale = 1.0f - valueOf(kFltVel) * (1.0f - velocity_);
-    const float octaves = egLevel_.value() * 6.0f * fltEnv_.value * velScale +
-                          valueOf(kKeyTrack) * (pitch_ - 60.0f) / 12.0f + dest[1] * 5.0f;
-    const float hz = static_cast<float>(units::hz(cutoff_.value())) * std::exp2(octaves);
-    ladder_.tune(std::clamp(hz, 10.0f, 30000.0f), std::clamp(reson_.value() + dest[2], 0.0f, 1.0f), 2.0f * rate);
+    const float eg = egLevel_.value() + dest[kDestEgLevel];
+    const float octaves = eg * 6.0f * fltEnv_.value * velScale + valueOf(kKeyTrack) * (pitch_ - 60.0f) / 12.0f +
+                          dest[kDestCutoff] * 5.0f;
+    baseHz_ = std::clamp(static_cast<float>(units::hz(cutoff_.value())) * std::exp2(octaves), 10.0f, 30000.0f);
+    ladder_.tune(baseHz_, std::clamp(reson_.value() + dest[kDestReson], 0.0f, 1.0f), 2.0f * rate);
 }
 
 void Tajfun::render(float* left, float* right, uint32_t frames, uint32_t time, const clap_output_events_t* out)
 {
-    const int wave = stepped(valueOf(kWave), kWaveModes);
-    const Shape s1 = kOsc1Shape[wave], s2 = kOsc2Shape[wave];
     const float ampVel = valueOf(kAmpVel);
     for (uint32_t i = 0; i < frames; ++i)
     {
@@ -818,20 +973,30 @@ void Tajfun::render(float* left, float* right, uint32_t frames, uint32_t time, c
         const float amp = ampEnv_.run();
         fltEnv_.run();
 
-        float x;
-        if (wave == 0)
-        {
-            // FM: oscillator 2 (a sine, Tune 2 above) bends the pitch of oscillator 1; Osc mix lets it be heard too.
-            const float m = osc2_.run(Shape::Sine, step2_);
-            const float c = osc1_.run(Shape::Sine, step1_ * (1.0f + fmIndex_ * m));
-            x = c * (1.0f - mix_) + m * mix_ * 0.7f;
-        }
-        else
-        {
-            const float a = osc1_.run(s1, step1_), b = osc2_.run(s2, step2_);
-            x = a * (1.0f - mix_) + b * mix_;
-        }
+        // WAVE fades between two neighbouring positions, both drawn from the same two oscillators. At position 0
+        // (FM) oscillator 2, a sine Tune 2 above, bends oscillator 1's pitch; the bend fades out towards position 1.
+        const int wa = std::min(static_cast<int>(wavePos_), kWaveModes - 1);
+        const int wb = std::min(wa + 1, kWaveModes - 1);
+        const float wf = wavePos_ - static_cast<float>(wa);
+        const float t1 = osc1_.phase, t2 = osc2_.phase;
+        const float mod = Osc::sine(t2);
+        const float dt1 = step1_ * (1.0f + fmIndex_ * mod * (wa == 0 ? 1.0f - wf : 0.0f));
+        auto position = [&](int w) {
+            if (w == 0)
+                return Osc::sine(t1) * (1.0f - mix_) + mod * mix_ * 0.7f;
+            return Osc::shape(kOsc1Shape[w], t1, dt1) * (1.0f - mix_) + Osc::shape(kOsc2Shape[w], t2, step2_) * mix_;
+        };
+        float x = position(wa);
+        if (wf > 0.001f && wb != wa)
+            x += (position(wb) - x) * wf;
+        osc1_.advance(dt1);
+        osc2_.advance(step2_);
         x = soften_.run(x) * driveGain_;
+
+        // VCF FFM: oscillator 2's triangle swings the cutoff, at audio rate.
+        if (ffmOct_ > 0.0f)
+            ladder_.setCutoff(baseHz_ * fastExp2(ffmOct_ * (1.0f - 4.0f * std::fabs(t2 - 0.5f))),
+                              2.0f * static_cast<float>(sampleRate_));
 
         // The ladder at twice the rate: the halfway sample by linear interpolation, the output averaged back.
         const float y0 = ladder_.run(0.5f * (prevIn_ + x));

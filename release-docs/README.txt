@@ -1,10 +1,22 @@
-Tajfun 0.2.3
+Tajfun 0.3.0
 ============
 
-A monophonic analog-style synthesizer for the TORAIZ SP-16, as a CLAP plug-in (sp16plugins standard). Two
-oscillators with seven WAVE modes (FM, TRI+TRI, SAW+SAW, SQR+SQR, SQR+TRI, SQR+SAW, SAW+TRI), TUNE 2 up to two
-octaves, a 24 dB low-pass ladder filter with saturation, amp and filter envelopes with TIME macros, glide, and three
-modulators (LFO, envelope, random, step) with twelve destinations, and three effect slots in a row:
+A monophonic analog-style synthesizer for the TORAIZ SP-16, as a CLAP plug-in (sp16plugins standard).
+
+Voice: two oscillators with seven WAVE positions that fade into one another (FM, TRI+TRI, SAW+SAW, SQR+SQR,
+SQR+TRI, SQR+SAW, SAW+TRI), TUNE 2 up to two octaves, VCF FFM (oscillator 2's triangle on the cutoff), a 24 dB
+low-pass ladder filter with saturation, amp and filter envelopes whose TIME knobs go from 10 times slower to 6
+times faster, glide (ON, or AUTO: only between overlapping notes), LEGATO on/off, drift and master tune.
+
+Three modulators, each with three routes (A, B, C) to 29 destinations:
+
+  LFO   RATE, WAVE (triangle, square, 25 % pulse, trapezoid, chaos saw), FADE (in, out; -100 = one shot)
+  ENV   A, D/R, S
+  RND   RATE, LAG, PROB
+  STEP  LEN (1-16), STEP (the step VAL edits; or tap its bar), VAL; one step per 1/16 note
+  Sync: FREE, KEY (restart on each note), BPM, BPM KEY. DEST and LVL edit the route chosen in the display.
+
+Three effect slots in a row:
 
   FX1  high-pass filter (CUT; 0 = off), then Hard Clip, Foldback, S-Curve, Tri Clip, Shred or Bit Crush
        (GAIN, LVL, MIX; for the crusher GAIN is the sample rate and LVL the bits)
@@ -31,13 +43,19 @@ Left selected: the encoders show the Sound page (Wave, Tune 2, Cutoff, Reson, EG
 turns WAVE. Right selected: the encoders show the page of the current tab and the big knob steps through the tabs
 (in hosts that follow clap.remote-controls page suggestions).
 
-Left, the panel: drag a knob up or down; tap or drag around WAVE. F / A chooses which
-envelope the ENV sliders edit. Right, the display shows the last parameter touched or turned. The tabs (ENV, OSC, MOD1-3, FX1-3) choose what
-the sliders edit: ENV, OSC (mix, FM, drift, glide, key track, drive), MOD1-3 (mode, rate,
-amount, shape, destination; tap SYNC/FREE in the display), FX1-FX3 (on FX3 with a delay, tap SYNC/FREE in
-the display). With the right half selected, the big knob steps through ENV, OSC, M1-M3, FX1-FX3.
+Left, the panel: drag a knob up or down. Tap a WAVE icon to pick that wave; drag around the ring, or turn the
+big knob (tenths of a step), to fade between neighbours. F / A chooses which envelope the ENV sliders edit.
 
-Encoder pages: Sound, Voice, Amp EG, Filter EG, Mod 1, Mod 2, Mod 3, FX1, FX2, FX3.
+Right, the display shows the last parameter touched or turned, and the tabs choose what the sliders edit:
+  ENV     attack, decay, sustain, release, velocity
+  OSC     mix, FM, FFM, glide, key track, drive; LEGATO and GLIDE AUTO in the display
+  MOD1-3  the source's three parameters, then DEST and LVL of the route chosen in the display; tap "< LFO >"
+          left or right to change the source, the top right to change the sync
+  FX1-3   the slot's type and parameters; on FX3 with a delay, tap SYNC/FREE in the display
+With the right half selected, the big knob steps through ENV, OSC, MOD1-3, FX1-3.
+
+Encoder pages: Sound, Voice (SHIFT: drift, master tune), Amp EG, Filter EG, Mod 1-3 (source, routes A and
+B), FX1, FX2, FX3. On freesp16 the page uses the PLUGIN page's full height (780 x 300).
 
 Presets: Deep Bass, Acid Line, Fifth Lead, FM Bell, Wobble, Step Riff, Cloud Pad.
 
