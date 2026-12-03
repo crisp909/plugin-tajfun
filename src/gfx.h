@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: MIT
+//
+// Anti-aliased shapes for the page: each pixel is mixed by how much of it the shape covers (from a signed
+// distance), so circles and arcs come out round at any size. Angles are in radians, measured clockwise on screen
+// from the +x axis (y grows downward).
+#pragma once
+
+#include "canvas.h"
+
+namespace tpl::gfx
+{
+
+void disc(Canvas& c, float cx, float cy, float r, uint32_t argb);
+// A ring (r = middle radius) from angle a0 to a1 (a1 > a0), with round ends when roundEnds.
+void arc(Canvas& c, float cx, float cy, float r, float width, float a0, float a1, uint32_t argb, bool roundEnds = true);
+void capsule(Canvas& c, float x0, float y0, float x1, float y1, float width, uint32_t argb);
+void roundRect(Canvas& c, float x, float y, float w, float h, float radius, uint32_t argb);
+
+
+// The knob scale: 270 degrees from bottom left, clockwise.
+constexpr float kKnobStart = 3.14159265f * 0.75f, kKnobSpan = 3.14159265f * 1.5f;
+inline float knobAngle(float t)
+{
+    return kKnobStart + kKnobSpan * t;
+}
+
+} // namespace tpl::gfx

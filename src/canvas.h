@@ -31,6 +31,24 @@ class Canvas
     void outline(const Rect& r, uint32_t argb, int thickness = 2);
     void line(int x0, int y0, int x1, int y1, uint32_t argb, int thickness = 2);
     void disc(int cx, int cy, int radius, uint32_t argb);
+    // One pixel mixed toward argb by coverage (0..255), inside the clip. For the anti-aliased shapes in gfx.h.
+    void blend(int x, int y, uint32_t argb, int coverage)
+    {
+        if (coverage <= 0 || ! clip_.contains(x, y))
+            return;
+        uint32_t& d = px_[y * stride_ + x];
+        if (coverage >= 255)
+        {
+            d = argb | 0xFF000000u;
+            return;
+        }
+        const uint32_t a = static_cast<uint32_t>(coverage), b = 255 - a;
+        const uint32_t r = (((argb >> 16) & 255) * a + ((d >> 16) & 255) * b) / 255;
+        const uint32_t g = (((argb >> 8) & 255) * a + ((d >> 8) & 255) * b) / 255;
+        const uint32_t bl = ((argb & 255) * a + (d & 255) * b) / 255;
+        d = 0xFF000000u | (r << 16) | (g << 8) | bl;
+    }
+    const Rect& clip() const { return clip_; }
     // Text in the template's own 5 x 7 pixel font, each font pixel drawn as scale x scale. Returns the x after it.
     int text(int x, int y, const char* s, int scale, uint32_t argb);
     static int textHeight(int scale) { return 7 * scale; }

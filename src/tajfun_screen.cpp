@@ -6,6 +6,7 @@
 //
 // Each knob, the selector, the display, the page buttons and the sliders are separate elements with rectangles that
 // never overlap. render repaints only the elements whose content changed and reports their rectangles (SPEC 9).
+#include "gfx.h"
 #include "tajfun.h"
 #include "units.h"
 
@@ -63,28 +64,31 @@ void centred(Canvas& c, int cx, int y, const char* s, int scale, uint32_t colour
     c.text(cx - tw(s, scale) / 2, y, s, scale, colour);
 }
 
-// An arc of the knob's 270 degrees, from fraction t0 to t1, drawn as short thick segments.
+// An arc of the knob's 270 degrees, from fraction t0 to t1: a smooth ring with square ends, like a printed collar.
 void arc(Canvas& c, int cx, int cy, int r, double t0, double t1, uint32_t colour, int thickness)
 {
-    const double a0 = M_PI * 0.75, span = M_PI * 1.5;
-    const int n = std::max(2, static_cast<int>((t1 - t0) * 40));
-    for (int i = 0; i < n; ++i)
-    {
-        const double a = a0 + span * (t0 + (t1 - t0) * i / n), b = a0 + span * (t0 + (t1 - t0) * (i + 1) / n);
-        c.line(cx + static_cast<int>(std::lround(r * std::cos(a))), cy + static_cast<int>(std::lround(r * std::sin(a))),
-               cx + static_cast<int>(std::lround(r * std::cos(b))), cy + static_cast<int>(std::lround(r * std::sin(b))),
-               colour, thickness);
-    }
+    if (t1 - t0 < 1e-4)
+        return;
+    gfx::arc(c, static_cast<float>(cx), static_cast<float>(cy), static_cast<float>(r), static_cast<float>(thickness),
+             gfx::knobAngle(static_cast<float>(t0)), gfx::knobAngle(static_cast<float>(t1)), colour, false);
 }
 
+// The metal cap: rim, face, highlight and a pointer, all anti-aliased.
 void cap(Canvas& c, int cx, int cy, int r, double v)
 {
-    c.disc(cx, cy, r, kCapRim);
-    c.disc(cx, cy, r - 4, kCap);
-    c.disc(cx - (r - 4) / 4, cy - (r - 4) / 4, (r - 4) / 2, kCapHi);
-    const double a = M_PI * 0.75 + M_PI * 1.5 * v;
-    c.line(cx + static_cast<int>((r - 14) * std::cos(a) * 0.3), cy + static_cast<int>((r - 14) * std::sin(a) * 0.3),
-           cx + static_cast<int>((r - 5) * std::cos(a)), cy + static_cast<int>((r - 5) * std::sin(a)), kPointer, 3);
+    const float x = static_cast<float>(cx), y = static_cast<float>(cy), rr = static_cast<float>(r);
+    gfx::disc(c, x, y, rr, kCapRim);
+    gfx::disc(c, x, y, rr - 4, kCap);
+    gfx::disc(c, x - (rr - 4) / 4, y - (rr - 4) / 4, (rr - 4) / 2, kCapHi);
+    const float a = gfx::knobAngle(static_cast<float>(v));
+    gfx::capsule(c, x + (rr - 14) * std::cos(a) * 0.3f, y + (rr - 14) * std::sin(a) * 0.3f, x + (rr - 6) * std::cos(a),
+                 y + (rr - 6) * std::sin(a), 3.0f, kPointer);
+}
+
+// A 2-pixel anti-aliased stroke, for the small drawings (wave icons, the envelope sketch).
+void ln(Canvas& c, int x0, int y0, int x1, int y1, uint32_t colour, int width = 2)
+{
+    gfx::capsule(c, x0 + 0.5f, y0 + 0.5f, x1 + 0.5f, y1 + 0.5f, static_cast<float>(width), colour);
 }
 
 // The WAVE selector's seven little icons, 26 x 14.
@@ -95,32 +99,32 @@ void waveIcon(Canvas& c, int x, int y, int k, uint32_t col)
     {
     case 0: // FM
         for (int i = 0; i < 4; ++i)
-            c.line(x + i * 6, y + (i % 2 ? 0 : h), x + (i + 1) * 6, y + (i % 2 ? h : 0), col, 2);
-        c.line(x + 24, y, x + 26, y + 4, col, 2);
+            ln(c, x + i * 6, y + (i % 2 ? 0 : h), x + (i + 1) * 6, y + (i % 2 ? h : 0), col, 2);
+        ln(c, x + 24, y, x + 26, y + 4, col, 2);
         break;
     case 1: // triangle + triangle
-        c.line(x, y + h, x + 6, y, col, 2), c.line(x + 6, y, x + 13, y + h, col, 2);
-        c.line(x + 13, y + h, x + 19, y, col, 2), c.line(x + 19, y, x + 26, y + h, col, 2);
+        ln(c, x, y + h, x + 6, y, col, 2), ln(c, x + 6, y, x + 13, y + h, col, 2);
+        ln(c, x + 13, y + h, x + 19, y, col, 2), ln(c, x + 19, y, x + 26, y + h, col, 2);
         break;
     case 2: // saw + saw
-        c.line(x, y + h, x + 13, y, col, 2), c.line(x + 13, y, x + 13, y + h, col, 2);
-        c.line(x + 13, y + h, x + 26, y, col, 2), c.line(x + 26, y, x + 26, y + h, col, 2);
+        ln(c, x, y + h, x + 13, y, col, 2), ln(c, x + 13, y, x + 13, y + h, col, 2);
+        ln(c, x + 13, y + h, x + 26, y, col, 2), ln(c, x + 26, y, x + 26, y + h, col, 2);
         break;
     case 3: // square + square
-        c.line(x, y + h, x, y, col, 2), c.line(x, y, m, y, col, 2);
-        c.line(m, y, m, y + h, col, 2), c.line(m, y + h, x + w, y + h, col, 2);
+        ln(c, x, y + h, x, y, col, 2), ln(c, x, y, m, y, col, 2);
+        ln(c, m, y, m, y + h, col, 2), ln(c, m, y + h, x + w, y + h, col, 2);
         break;
     case 4: // square + triangle
-        c.line(x, y + h, x, y, col, 2), c.line(x, y, x + 10, y, col, 2), c.line(x + 10, y, x + 10, y + h, col, 2);
-        c.line(x + 12, y + h, x + 19, y, col, 2), c.line(x + 19, y, x + 26, y + h, col, 2);
+        ln(c, x, y + h, x, y, col, 2), ln(c, x, y, x + 10, y, col, 2), ln(c, x + 10, y, x + 10, y + h, col, 2);
+        ln(c, x + 12, y + h, x + 19, y, col, 2), ln(c, x + 19, y, x + 26, y + h, col, 2);
         break;
     case 5: // square + saw
-        c.line(x, y + h, x, y, col, 2), c.line(x, y, x + 10, y, col, 2), c.line(x + 10, y, x + 10, y + h, col, 2);
-        c.line(x + 13, y + h, x + 26, y, col, 2), c.line(x + 26, y, x + 26, y + h, col, 2);
+        ln(c, x, y + h, x, y, col, 2), ln(c, x, y, x + 10, y, col, 2), ln(c, x + 10, y, x + 10, y + h, col, 2);
+        ln(c, x + 13, y + h, x + 26, y, col, 2), ln(c, x + 26, y, x + 26, y + h, col, 2);
         break;
     default: // saw + triangle
-        c.line(x, y + h, x + 13, y, col, 2), c.line(x + 13, y, x + 13, y + h, col, 2);
-        c.line(x + 13, y + h, x + 19, y, col, 2), c.line(x + 19, y, x + 26, y + h, col, 2);
+        ln(c, x, y + h, x + 13, y, col, 2), ln(c, x + 13, y, x + 13, y + h, col, 2);
+        ln(c, x + 13, y + h, x + 19, y, col, 2), ln(c, x + 19, y, x + 26, y + h, col, 2);
         break;
     }
 }
@@ -412,21 +416,20 @@ void TajScreen::draw(Canvas& c, Element e)
             waveIcon(c, kWaveCx + static_cast<int>((kWaveR + 24) * std::cos(ang)) - 13,
                      kWaveCy + static_cast<int>((kWaveR + 22) * std::sin(ang)) - 7, i, i == sel ? kLime : kDim);
         }
-        c.disc(kWaveCx, kWaveCy, kWaveR - 14, kCapRim);
-        c.disc(kWaveCx, kWaveCy, kWaveR - 19, kCap);
-        c.disc(kWaveCx - 8, kWaveCy - 8, (kWaveR - 19) / 2, kCapHi);
+        gfx::disc(c, kWaveCx, kWaveCy, kWaveR - 14, kCapRim);
+        gfx::disc(c, kWaveCx, kWaveCy, kWaveR - 19, kCap);
+        gfx::disc(c, kWaveCx - 8, kWaveCy - 8, (kWaveR - 19) / 2.0f, kCapHi);
         const double ang = M_PI * 0.75 + M_PI * 1.5 * (sel + 0.5) / kWaveModes;
-        c.line(kWaveCx + static_cast<int>(10 * std::cos(ang)), kWaveCy + static_cast<int>(10 * std::sin(ang)),
-               kWaveCx + static_cast<int>((kWaveR - 21) * std::cos(ang)),
-               kWaveCy + static_cast<int>((kWaveR - 21) * std::sin(ang)), kPointer, 4);
+        gfx::capsule(c, kWaveCx + 10 * std::cos(ang), kWaveCy + 10 * std::sin(ang), kWaveCx + (kWaveR - 23) * std::cos(ang),
+                     kWaveCy + (kWaveR - 23) * std::sin(ang), 4.0f, kPointer);
         centred(c, kWaveCx, kWaveCy + kWaveR - 18, "WAVE", 2, kLime);
         break;
     }
     case kEgToggle:
     {
-        c.disc(r.x + 10, r.y + 16, 7, editAmp_ ? kUnlit : kSky);
+        gfx::disc(c, r.x + 10.5f, r.y + 16.5f, 7, editAmp_ ? kUnlit : kSky);
         c.text(r.x + 24, r.y + 10, "F", 2, editAmp_ ? kDim : kInk);
-        c.disc(r.x + 10, r.y + 44, 7, editAmp_ ? kSky : kUnlit);
+        gfx::disc(c, r.x + 10.5f, r.y + 44.5f, 7, editAmp_ ? kSky : kUnlit);
         c.text(r.x + 24, r.y + 38, "A", 2, editAmp_ ? kInk : kDim);
         break;
     }
@@ -476,10 +479,10 @@ void TajScreen::draw(Canvas& c, Element e)
                 const int x0 = r.x + 12, bottom = r.y + r.h - 14, top = r.y + 40;
                 const int s = bottom - static_cast<int>(synth_.value(tajIndex(base + 2)) * (bottom - top));
                 const int x1 = x0 + w(base), x2 = x1 + w(base + 1), x3 = x2 + 50, x4 = x3 + w(base + 3);
-                c.line(x0, bottom, x1, top, kSky, 3);
-                c.line(x1, top, x2, s, kSky, 3);
-                c.line(x2, s, x3, s, kSky, 3);
-                c.line(x3, s, x4, bottom, kSky, 3);
+                ln(c, x0, bottom, x1, top, kSky, 3);
+                ln(c, x1, top, x2, s, kSky, 3);
+                ln(c, x2, s, x3, s, kSky, 3);
+                ln(c, x3, s, x4, bottom, kSky, 3);
             }
             else
             {
@@ -488,7 +491,7 @@ void TajScreen::draw(Canvas& c, Element e)
             }
         }
         if (synth_.gate())
-            c.disc(r.x + r.w - 14, r.y + r.h - 20, 5, kLime); // a note is held
+            gfx::disc(c, r.x + r.w - 13.5f, r.y + r.h - 19.5f, 5, kLime); // a note is held
         break;
     }
     case kTabs:
