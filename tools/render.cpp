@@ -257,6 +257,16 @@ int main(int argc, char** argv)
             const uint32_t k = scr->render(p, &s, false, d, 16);
             fprintf(stderr, "touch repainted %u rect(s)\n", k);
         }
+        {
+            // The partial repaints must leave exactly what a full repaint draws.
+            std::vector<uint32_t> full(W * H, 0xFFFF00FF);
+            sixteen_screen_surface_t fs{sizeof(sixteen_screen_surface_t), SIXTEEN_SCREEN_VERSION, full.data(), W, H, W, 0, 0};
+            scr->render(p, &fs, true, d, 16);
+            size_t diff = 0;
+            for (size_t i = 0; i < full.size(); ++i)
+                diff += full[i] != px[i];
+            fprintf(stderr, "partial vs full: %zu pixel(s) differ\n", diff);
+        }
         FILE* f = fopen(screenOut.c_str(), "wb");
         fprintf(f, "P6\n%d %d\n255\n", W, H);
         for (uint32_t v : px)

@@ -39,21 +39,24 @@ struct KnobSpec
 };
 // Positions on the 780 x 285 canvas; open() scales them to the canvas the host gives.
 const KnobSpec kKnobs[] = {
-    {TajScreen::kEgLvlKnob, kEgLevel, 66, 46, 30, "EG LVL", true, false, {28, 6, 78, 92}},
-    {TajScreen::kResonKnob, kReson, 52, 160, 28, "RESON", false, false, {14, 124, 80, 86}},
-    {TajScreen::kCutoffKnob, kCutoff, 146, 212, 46, "CUTOFF", false, false, {98, 158, 100, 127}},
-    {TajScreen::kTuneKnob, kTune2, 262, 228, 22, "TUNE 2", false, true, {210, 198, 104, 87}},
-    {TajScreen::kVolumeKnob, kVolume, 428, 46, 30, "VOLUME", false, false, {390, 6, 80, 92}},
-    {TajScreen::kAmpTKnob, kAmpTime, 428, 150, 28, "AMP T", true, false, {390, 114, 80, 84}},
-    {TajScreen::kFiltTKnob, kFltTime, 382, 232, 30, "FILT T", true, false, {330, 198, 96, 87}},
+    // Arranged as on the hardware panel: EG level, reso and the big cutoff down the left; WAVE with TUNE 2 under it
+    // in the middle; volume, amp time and the big filter time down the right; the F / A switch beside them.
+    // The rectangle is worked out in open() from the ring and the label.
+    {TajScreen::kEgLvlKnob, kEgLevel, 91, 43, 30, "EG LVL", true, false, {}},
+    {TajScreen::kResonKnob, kReson, 37, 129, 28, "RESON", false, false, {}},
+    {TajScreen::kCutoffKnob, kCutoff, 111, 219, 44, "CUTOFF", false, false, {}},
+    {TajScreen::kTuneKnob, kTune2, 231, 217, 26, "TUNE 2", false, true, {}},
+    {TajScreen::kVolumeKnob, kVolume, 370, 43, 30, "VOLUME", false, false, {}},
+    {TajScreen::kAmpTKnob, kAmpTime, 426, 130, 28, "AMP T", true, false, {}},
+    {TajScreen::kFiltTKnob, kFltTime, 350, 220, 44, "FILT T", true, false, {}},
 };
-constexpr int kWaveCx = 252, kWaveCy = 104, kWaveR = 58;
-const Rect kWaveRect = {158, 6, 190, 146};
-const Rect kToggleRect = {430, 200, 52, 70};
+constexpr int kWaveCx = 231, kWaveCy = 103, kWaveR = 58;
+const Rect kWaveRect = {132, 4, 200, 152};
+const Rect kToggleRect = {428, 196, 58, 60};
 const Rect kDisplayRect = {502, 10, 266, 92};
 const Rect kTabsRect = {492, 110, 286, 28}; // the right card's full width: as much room per tab as there is
 const Rect kSlidersRect = {494, 144, 282, 141};
-const Rect kWaveLabelRect = {212, 152, 84, 32}; // under the selector, between CUTOFF and TUNE 2
+const Rect kWaveLabelRect = {195, 156, 72, 18}; // under the selector, above TUNE 2
 const Rect kLeftMarkRect = {0, 0, 486, 5};      // the bar that shows which half is selected
 const Rect kRightMarkRect = {490, 0, 290, 5};
 constexpr int kSplitX = 488;                    // touches left of this belong to the left half
@@ -106,11 +109,16 @@ void waveIcon(Canvas& c, int x, int y, int k, uint32_t col)
     const int w = 26, h = 14, m = x + w / 2;
     switch (k)
     {
-    case 0: // FM
-        for (int i = 0; i < 4; ++i)
-            ln(c, x + i * 6, y + (i % 2 ? 0 : h), x + (i + 1) * 6, y + (i % 2 ? h : 0), col, 2);
-        ln(c, x + 24, y, x + 26, y + 4, col, 2);
+    case 0: // the letters FM, as smooth strokes (not pixels), two thirds of the icons' size
+    {
+        const float ox = x + 4.5f, oy = y + 2.5f, k = 0.67f;
+        auto st = [&](float x0, float y0, float x1, float y1) {
+            gfx::capsule(c, ox + x0 * k, oy + y0 * k, ox + x1 * k, oy + y1 * k, 2.0f, col);
+        };
+        st(2, 1, 2, 14), st(2, 1, 10, 1), st(2, 7.5f, 8.5f, 7.5f);                         // F
+        st(14, 14, 14, 1), st(14, 1, 19.5f, 10), st(19.5f, 10, 25, 1), st(25, 1, 25, 14); // M
         break;
+    }
     case 1: // triangle + triangle
         ln(c, x, y + h, x + 6, y, col, 2), ln(c, x + 6, y, x + 13, y + h, col, 2);
         ln(c, x + 13, y + h, x + 19, y, col, 2), ln(c, x + 19, y, x + 26, y + h, col, 2);
@@ -166,7 +174,11 @@ void TajScreen::open(int width, int height)
     height_ = height;
     // The page is drawn for 780 x 285; a smaller canvas would cut it, so it simply starts at the top left.
     for (const auto& k : kKnobs)
-        rect_[k.e] = k.rect;
+    {
+        // The ring and the label. Neighbours' rectangles may overlap: each knob erases only its own shapes.
+        const int half = std::max(k.r + 5, tw(k.label, 2) / 2 + 3);
+        rect_[k.e] = {k.cx - half, k.cy - k.r - 5, 2 * half, 2 * k.r + 10 + 20};
+    }
     rect_[kWaveSel] = kWaveRect;
     rect_[kEgToggle] = kToggleRect;
     rect_[kDisplay] = kDisplayRect;
@@ -440,6 +452,9 @@ void TajScreen::drawKnob(Canvas& c, Element e, clap_id id, const char* label, bo
             continue;
         const double v = normal(id);
         const int ring = k.r;
+        const int lw = tw(label, 2);
+        gfx::disc(c, k.cx, k.cy, ring + 5, kPanel); // erase our own ring and cap, and nothing around them
+        c.fill({k.cx - lw / 2 - 2, k.cy + ring + 4, lw + 4, 17}, kPanel);
         arc(c, k.cx, k.cy, ring, 0, 1, kUnlit, 7);
         if (bipolar)
             arc(c, k.cx, k.cy, ring, std::min(v, 0.5), std::max(v, 0.5), colour, 7);
@@ -455,7 +470,8 @@ void TajScreen::drawKnob(Canvas& c, Element e, clap_id id, const char* label, bo
 void TajScreen::draw(Canvas& c, Element e)
 {
     const Rect r = rect_[e];
-    c.fill(r, kPanel);
+    if (e >= kEgToggle && e != kWaveLabel) // elements with a panel of their own; knobs and WAVE erase just themselves
+        c.fill(r, kPanel);
     char a[96], b[48];
     auto text = [&](clap_id id, char* out, uint32_t size) {
         const uint32_t i = tajIndex(id);
@@ -481,6 +497,14 @@ void TajScreen::draw(Canvas& c, Element e)
     case kWaveSel:
     {
         const int sel = static_cast<int>(synth_.value(tajIndex(kWave)) + 0.5);
+        gfx::disc(c, kWaveCx, kWaveCy, kWaveR + 8, kPanel); // erase only the ring, the cap and the icons
+        for (int i = 0; i < kWaveModes; ++i)
+        {
+            const double ang = M_PI * 0.75 + M_PI * 1.5 * (i + 0.5) / kWaveModes;
+            c.fill({kWaveCx + static_cast<int>((kWaveR + 24) * std::cos(ang)) - 15,
+                    kWaveCy + static_cast<int>((kWaveR + 22) * std::sin(ang)) - 9, 31, 19},
+                   kPanel);
+        }
         for (int i = 0; i < kWaveModes; ++i)
         {
             const double t0 = static_cast<double>(i) / kWaveModes + 0.012, t1 = static_cast<double>(i + 1) / kWaveModes - 0.012;
@@ -499,8 +523,9 @@ void TajScreen::draw(Canvas& c, Element e)
         break;
     }
     case kWaveLabel:
+        c.fill({kWaveCx - tw("WAVE", 2) / 2 - 3, kWaveCy + kWaveR - 4, tw("WAVE", 2) + 6, 18}, kPanel);
         // Just under the selector's cap, close as the other knobs' labels sit to theirs.
-        centred(c, kWaveCx, kWaveCy + kWaveR - 4, "WAVE", 2, kLime);
+        centred(c, kWaveCx, kWaveCy + kWaveR - 3, "WAVE", 2, kLime);
         break;
     case kLeftMark:
     case kRightMark:
@@ -509,10 +534,10 @@ void TajScreen::draw(Canvas& c, Element e)
         break;
     case kEgToggle:
     {
-        gfx::disc(c, r.x + 10.5f, r.y + 16.5f, 7, editAmp_ ? kUnlit : kSky);
-        c.text(r.x + 24, r.y + 10, "F", 2, editAmp_ ? kDim : kInk);
-        gfx::disc(c, r.x + 10.5f, r.y + 44.5f, 7, editAmp_ ? kSky : kUnlit);
-        c.text(r.x + 24, r.y + 38, "A", 2, editAmp_ ? kInk : kDim);
+        gfx::disc(c, r.x + 8.5f, r.y + 16.5f, 7, editAmp_ ? kUnlit : kSky);
+        c.text(r.x + 20, r.y + 10, "F", 2, editAmp_ ? kDim : kInk);
+        gfx::disc(c, r.x + 8.5f, r.y + 44.5f, 7, editAmp_ ? kSky : kUnlit);
+        c.text(r.x + 20, r.y + 38, "A", 2, editAmp_ ? kInk : kDim);
         break;
     }
     case kDisplay:
@@ -769,12 +794,22 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
     // A touch selects the half it lands in (the F / A switch belongs to the envelopes, on the right).
     select(x < kSplitX && ! rect_[kEgToggle].contains(x, y) ? kLeft : kRight);
 
+    // Knobs: the nearest whose ring or label is under the finger (their rectangles may overlap).
+    const KnobSpec* best = nullptr;
+    int bestD = 1 << 30;
     for (const auto& k : kKnobs)
-        if (rect_[k.e].contains(x, y))
-        {
-            beginDrag(k.id, x, y, false);
-            return true;
-        }
+    {
+        const int dx = x - k.cx, dy = y - k.cy, d = dx * dx + dy * dy;
+        const int lw = tw(k.label, 2);
+        const bool onLabel = std::abs(dx) <= lw / 2 + 4 && dy >= k.r && dy <= k.r + 22;
+        if ((d <= (k.r + 10) * (k.r + 10) || onLabel) && d < bestD)
+            best = &k, bestD = d;
+    }
+    if (best)
+    {
+        beginDrag(best->id, x, y, false);
+        return true;
+    }
     if (rect_[kWaveSel].contains(x, y))
     {
         const int w = waveAt(x, y);
