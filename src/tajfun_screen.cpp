@@ -48,12 +48,12 @@ const KnobSpec kKnobs[] = {
     {TajScreen::kFiltTKnob, kFltTime, 382, 232, 30, "FILT T", true, false, {330, 198, 96, 87}},
 };
 constexpr int kWaveCx = 252, kWaveCy = 104, kWaveR = 58;
-const Rect kWaveRect = {158, 6, 190, 152};
+const Rect kWaveRect = {158, 6, 190, 146};
 const Rect kToggleRect = {430, 200, 52, 70};
 const Rect kDisplayRect = {502, 10, 266, 92};
 const Rect kTabsRect = {502, 110, 266, 28};
 const Rect kSlidersRect = {494, 144, 282, 141};
-const Rect kWaveLabelRect = {212, 160, 84, 24}; // under the selector, between CUTOFF and TUNE 2
+const Rect kWaveLabelRect = {212, 152, 84, 32}; // under the selector, between CUTOFF and TUNE 2
 const Rect kLeftMarkRect = {0, 0, 486, 5};      // the bar that shows which half is selected
 const Rect kRightMarkRect = {490, 0, 290, 5};
 constexpr int kSplitX = 488;                    // touches left of this belong to the left half
@@ -465,8 +465,8 @@ void TajScreen::draw(Canvas& c, Element e)
         break;
     }
     case kWaveLabel:
-        // As far below its ring as the other knobs' labels: the ring is 12 wide, theirs 7.
-        centred(c, kWaveCx, kWaveCy + kWaveR + 8, "WAVE", 2, kLime);
+        // Just under the selector's cap, close as the other knobs' labels sit to theirs.
+        centred(c, kWaveCx, kWaveCy + kWaveR - 4, "WAVE", 2, kLime);
         break;
     case kLeftMark:
     case kRightMark:
