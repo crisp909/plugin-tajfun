@@ -40,6 +40,13 @@ void Canvas::fill(const Rect& r, uint32_t c)
         std::fill_n(px_ + y * stride_ + a.x, a.w, c);
 }
 
+void Canvas::copyFrom(const uint32_t* src, int srcStride, const Rect& r)
+{
+    const Rect a = r.intersect(clip_);
+    for (int y = a.y; y < a.y + a.h; ++y)
+        std::memcpy(px_ + y * stride_ + a.x, src + y * srcStride + a.x, sizeof(uint32_t) * static_cast<size_t>(a.w));
+}
+
 void Canvas::outline(const Rect& r, uint32_t c, int t)
 {
     fill({r.x, r.y, r.w, t}, c);

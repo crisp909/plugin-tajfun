@@ -59,7 +59,7 @@ For the SP-16 (32-bit ARM), with the toolchain image from sp16plugins (`docker b
 ```sh
 docker run --rm -v "$PWD":/work -w /work sp16plugins-toolchain \
   sh -c 'cmake -S . -B build-unit -DCMAKE_TOOLCHAIN_FILE=cmake/sp16plugins-unit.cmake && cmake --build build-unit'
-./package.sh --name Tajfun build-unit/tajfun.clap release-docs tajfun-0.3.2.zip
+./package.sh --name Tajfun build-unit/tajfun.clap release-docs tajfun-0.4.0.zip
 ```
 
 On Windows in Git Bash, run `export MSYS_NO_PATHCONV=1` first and use `"$(pwd -W)"` instead of `"$PWD"`.

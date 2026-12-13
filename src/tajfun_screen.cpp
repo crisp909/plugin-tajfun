@@ -4,9 +4,16 @@
 // selector with TUNE 2, and the amp. Right, the "digital" part: a display that shows the parameter last touched or
 // turned, page buttons, and five or six sliders whose meaning follows the page (envelopes, voice, modulators).
 //
+// The look follows the hardware: a matte plate with printed bands and lettering, black fluted knobs with turned
+// aluminium caps, a logo over the display, grey rubber keys and black slider caps with a red bar. Everything that
+// does not move is drawn once, when the page opens, into a background image (renderBackground).
+//
 // Each knob, the selector, the display, the page buttons and the sliders are separate elements with rectangles that
-// never overlap. render repaints only the elements whose content changed and reports their rectangles (SPEC 9).
+// never overlap. An element repaints by copying its rectangle back from the background and drawing what moves (the
+// value line and notch of a knob, a slider's cap); render reports only the rectangles that changed (SPEC 9).
 #include "gfx.h"
+#include "panelfont.h"
+#include "subtitle.h"
 #include "tajfun.h"
 #include "units.h"
 
@@ -21,11 +28,9 @@ namespace tpl
 
 namespace
 {
-// The cool palette: lime for the oscillators, sky blue for filter, amp and modulation, on dark graphite.
-constexpr uint32_t kGround = 0xFF0E1216, kPanel = 0xFF22282F, kInk = 0xFFEEF1F3, kDim = 0xFF8C96A0,
-                   kLime = 0xFFC6E05A, kSky = 0xFF6FB6F0, kScreen = 0xFF07090B, kUnlit = 0xFF3A4048,
-                   kWell = 0xFF39414A, kCapRim = 0xFF0E1114, kCap = 0xFFB9C0C6, kCapHi = 0xFFD5DADE,
-                   kPointer = 0xFF15191D, kTrack = 0xFF07090B;
+// The cool palette: lime for the oscillators, sky blue for filter, amp and modulation, on a matte graphite plate.
+constexpr uint32_t kInk = 0xFFEEF1F3, kDim = 0xFF8C96A0, kLime = 0xFFC6E05A, kSky = 0xFF6FB6F0, kPrint = 0xFF79BDF0,
+                   kScreen = 0xFF07090B, kUnlit = 0xFF3A4048, kKeyInk = 0xFF1D2024, kNotch = 0xFFF7F9FC;
 constexpr int kBaseW = 780, kBaseH = 285, kExtraH = 15; // 285 is the standard's canvas; up to 15 more if given
 
 struct KnobSpec
@@ -36,37 +41,45 @@ struct KnobSpec
     const char* label;
     bool bipolar;
     bool lime;
-    Rect rect;
+    bool big;   // CUTOFF and FILT T: a thinner band and a fine scale outside it
+    bool split; // AMP T and FILT T: the band parted at the middle
 };
-// Positions on the 780 x 285 canvas; open() scales them to the canvas the host gives.
+// Positions on the 780 x 285 canvas; open() moves them down on a taller one.
 const KnobSpec kKnobs[] = {
     // Arranged as on the hardware panel: EG level, reso and the big cutoff down the left; WAVE with TUNE 2 under it
     // in the middle; volume, amp time and the big filter time down the right; the F / A switch beside them.
-    // The rectangle is worked out in open() from the ring and the label.
-    {TajScreen::kEgLvlKnob, kEgLevel, 91, 43, 30, "EG LVL", true, false, {}},
-    {TajScreen::kResonKnob, kReson, 37, 129, 28, "RESON", false, false, {}},
-    {TajScreen::kCutoffKnob, kCutoff, 111, 219, 44, "CUTOFF", false, false, {}},
-    {TajScreen::kTuneKnob, kTune2, 231, 217, 26, "TUNE 2", false, true, {}},
-    {TajScreen::kVolumeKnob, kVolume, 370, 43, 30, "VOLUME", false, false, {}},
-    {TajScreen::kAmpTKnob, kAmpTime, 426, 130, 28, "AMP T", true, false, {}},
-    {TajScreen::kFiltTKnob, kFltTime, 350, 220, 44, "FILT T", true, false, {}},
+    {TajScreen::kEgLvlKnob, kEgLevel, 91, 43, 30, "EG LVL", true, false, false, false},
+    {TajScreen::kResonKnob, kReson, 37, 129, 28, "RESON", false, false, false, false},
+    {TajScreen::kCutoffKnob, kCutoff, 111, 219, 44, "CUTOFF", false, false, true, false},
+    {TajScreen::kTuneKnob, kTune2, 231, 217, 26, "TUNE 2", false, true, false, false},
+    {TajScreen::kVolumeKnob, kVolume, 370, 43, 30, "VOLUME", false, false, false, false},
+    {TajScreen::kAmpTKnob, kAmpTime, 426, 130, 28, "AMP T", true, false, false, true},
+    {TajScreen::kFiltTKnob, kFltTime, 350, 220, 44, "FILT T", true, false, true, true},
 };
-constexpr int kWaveCx = 231, kWaveCy0 = 103, kWaveR = 58; // wcy()0: on a 285-pixel canvas
-const Rect kWaveRect = {132, 4, 200, 152};
+// A knob's printed band and body.
+float bandWidth(const KnobSpec& k) { return k.r * (k.big ? 0.26f : 0.30f); }
+float skirtRadius(const KnobSpec& k) { return k.r - bandWidth(k) + 1; }
+constexpr float kCapShare = 0.70f; // the aluminium cap's radius, of the skirt's
+
+constexpr int kWaveCx = 231, kWaveCy0 = 103; // wcy(): on a 285-pixel canvas
+constexpr float kWaveBand = 48, kWaveBandW = 14, kWaveIconR = 67, kWaveSkirt = 40, kWaveCap = 26.4f;
+const Rect kWaveRect = {132, 4, 200, 152}; // where a touch works the selector
 const Rect kToggleRect = {428, 196, 58, 60};
-const Rect kDisplayRect = {502, 10, 266, 92};
-const Rect kTabsRect = {492, 110, 286, 28}; // the right card's full width: as much room per tab as there is
-const Rect kSlidersRect = {494, 144, 282, 141};
-const Rect kWaveLabelRect = {195, 156, 72, 18}; // under the selector, above TUNE 2
-const Rect kLeftMarkRect = {0, 0, 486, 5};      // the bar that shows which half is selected
+const Rect kLeftMarkRect = {0, 0, 486, 5}; // the bar that shows which half is selected
 const Rect kRightMarkRect = {490, 0, 290, 5};
-constexpr int kSplitX = 488;                    // touches left of this belong to the left half
+constexpr int kSplitX = 488;               // touches left of this belong to the left half
+constexpr int kRightX = 492, kRightW = 286, kDisplayX = 502, kDisplayW = 266, kDisplayH = 92, kLogoCx = 636;
+constexpr int kSliderCx = 635, kSliderGap = 50; // the sliders: centred under the display, this far apart
+// The sliders' second look, kept for going back to: an LED ladder beside each slot instead of the printed stripes,
+// lit up to the cap (sky blue on the slider being moved), and caps with a white line instead of the red bar.
+constexpr bool kLadderSliders = false;
 // Eight tabs: the five pages, then the FX page once per slot.
-constexpr int kTabCount = 8;
+constexpr int kTabCount = 8, kTabGap = 2, kKeyH = 24;
 const char* const kTabNames[kTabCount] = {"ENV", "OSC", "MOD1", "MOD2", "MOD3", "FX1", "FX2", "FX3"};
 // The tab labels: the 5 x 7 font with its columns 2, 1, 1, 1, 2 pixels wide and rows 2 high, so "MOD1" fits a
-// 35-pixel tab at the height of the other labels.
+// 34-pixel key at the height of the display's text.
 constexpr int kTabCols[5] = {2, 1, 1, 1, 2};
+constexpr float kPI = 3.14159265f;
 
 int tw(const char* s, int scale)
 {
@@ -76,84 +89,139 @@ void centred(Canvas& c, int cx, int y, const char* s, int scale, uint32_t colour
 {
     c.text(cx - tw(s, scale) / 2, y, s, scale, colour);
 }
-
-// An arc of the knob's 270 degrees, from fraction t0 to t1: a smooth ring with square ends, like a printed collar.
-void arc(Canvas& c, int cx, int cy, int r, double t0, double t1, uint32_t colour, int thickness)
+float keyWidth()
 {
-    if (t1 - t0 < 1e-4)
-        return;
-    gfx::arc(c, static_cast<float>(cx), static_cast<float>(cy), static_cast<float>(r), static_cast<float>(thickness),
-             gfx::knobAngle(static_cast<float>(t0)), gfx::knobAngle(static_cast<float>(t1)), colour, false);
-}
-
-// The metal cap: rim, face, highlight and a pointer, all anti-aliased.
-void cap(Canvas& c, int cx, int cy, int r, double v)
-{
-    const float x = static_cast<float>(cx), y = static_cast<float>(cy), rr = static_cast<float>(r);
-    gfx::disc(c, x, y, rr, kCapRim);
-    gfx::disc(c, x, y, rr - 4, kCap);
-    gfx::disc(c, x - (rr - 4) / 4 * gfx::circleX(), y - (rr - 4) / 4, (rr - 4) / 2, kCapHi);
-    const float a = gfx::knobAngle(static_cast<float>(v));
-    const float sx = gfx::circleX(); // round on the panel: x positions on a circle are squeezed like the circle
-    gfx::capsule(c, x + (rr - 14) * std::cos(a) * 0.3f * sx, y + (rr - 14) * std::sin(a) * 0.3f, x + (rr - 6) * std::cos(a) * sx,
-                 y + (rr - 6) * std::sin(a), 3.0f, kPointer);
+    return (kRightW - (kTabCount - 1) * kTabGap) / static_cast<float>(kTabCount);
 }
 
 // A 2-pixel anti-aliased stroke, for the small drawings (wave icons, the envelope sketch).
-void ln(Canvas& c, int x0, int y0, int x1, int y1, uint32_t colour, int width = 2)
+void ln(Canvas& c, float x0, float y0, float x1, float y1, uint32_t colour, float width = 2)
 {
-    gfx::capsule(c, x0 + 0.5f, y0 + 0.5f, x1 + 0.5f, y1 + 0.5f, static_cast<float>(width), colour);
+    gfx::capsule(c, x0 + 0.5f, y0 + 0.5f, x1 + 0.5f, y1 + 0.5f, width, colour);
 }
 
-// The WAVE selector's seven little icons, 26 x 14.
-void waveIcon(Canvas& c, int x, int y, int k, uint32_t col)
+// A printed band of the knob scale, from fraction t0 to t1, with square ends.
+void band(Canvas& c, float cx, float cy, float r, float width, float t0, float t1, uint32_t colour)
 {
-    const int w = 26, h = 14, m = x + w / 2;
+    if (t1 - t0 > 1e-4f)
+        gfx::arc(c, cx, cy, r, width, gfx::knobAngle(t0), gfx::knobAngle(t1), colour, false);
+}
+
+// A soft light: colour at `alpha` in the middle, fading out at radius r.
+void glow(Canvas& c, float cx, float cy, float r, uint32_t colour, float alpha)
+{
+    const float sx = gfx::circleX();
+    for (int y = static_cast<int>(cy - r); y <= static_cast<int>(cy + r) + 1; ++y)
+        for (int x = static_cast<int>(cx - r * sx); x <= static_cast<int>(cx + r * sx) + 1; ++x)
+        {
+            const float dx = (x + 0.5f - cx) / sx, dy = y + 0.5f - cy, d = std::sqrt(dx * dx + dy * dy);
+            if (d < r)
+                c.blend(x, y, colour, static_cast<int>(alpha * (1 - d / r) * 255));
+        }
+}
+
+// The black plastic skirt with seven flutes, lit from the top left.
+void skirt(Canvas& c, float cx, float cy, float r)
+{
+    const float sx = gfx::circleX();
+    gfx::shadow(c, cx + 1.5f * sx, cy + 3.5f, r, 6, 0.75f);
+    const float fx = cx - r * 0.35f * sx, fy = cy - r * 0.4f; // the gradient's focus
+    for (int y = static_cast<int>(cy - r) - 1; y <= static_cast<int>(cy + r) + 1; ++y)
+        for (int x = static_cast<int>(cx - r * sx) - 1; x <= static_cast<int>(cx + r * sx) + 1; ++x)
+        {
+            const float dx = (x + 0.5f - cx) / sx, dy = y + 0.5f - cy;
+            const float d = std::sqrt(dx * dx + dy * dy), a = std::atan2(dy, dx);
+            const float fl = std::max(0.0f, std::cos(7 * (a + 0.3f)));
+            const float edge = r * (1 - 0.075f * fl * fl * fl);
+            const float cov = std::clamp(0.5f - (d - edge), 0.0f, 1.0f);
+            if (cov <= 0)
+                continue;
+            const float gx = (x + 0.5f - fx) / sx, gy = y + 0.5f - fy;
+            const float t = std::sqrt(gx * gx + gy * gy) / (r * 1.05f);
+            uint32_t col = t < 0.6f ? gfx::mix(0xFF2C2F33, 0xFF141517, t / 0.6f)
+                                    : gfx::mix(0xFF141517, 0xFF070708, std::min(1.0f, (t - 0.6f) / 0.4f));
+            if (d > edge - 1.0f) // the dark edge
+                col = gfx::mix(col, 0xFF000000, 0.8f * std::clamp(d - edge + 1.0f, 0.0f, 1.0f));
+            c.blend(x, y, col, static_cast<int>(cov * 255));
+        }
+    gfx::arc(c, cx, cy, r * 0.93f, 1.1f, 195 * kPI / 180, 295 * kPI / 180, 0x33FFFFFF);
+    for (int k = 0; k < 7; ++k)
+    {
+        const float a = -0.3f + 2 * kPI * k / 7;
+        const float lit = 0.5f + 0.5f * std::cos(a + 125 * kPI / 180);
+        const uint32_t alpha = static_cast<uint32_t>((0.08f + 0.22f * lit) * 255) << 24;
+        gfx::arc(c, cx + std::cos(a) * r * 0.86f * sx, cy + std::sin(a) * r * 0.86f, r * 0.12f, 1.0f, a + 1.2f,
+                 a + 2.4f, alpha | 0x00FFFFFF);
+    }
+}
+
+// The turned aluminium cap: light to dark across, with the cross-shaped sheen of a lathe-turned face, fine grooves
+// and a chamfered edge.
+void machinedCap(Canvas& c, float cx, float cy, float r)
+{
+    const float sx = gfx::circleX();
+    gfx::shadow(c, cx + 0.4f * sx, cy + 1.0f, r, 2, 0.6f);
+    const float a0 = -55 * kPI / 180;
+    for (int y = static_cast<int>(cy - r) - 1; y <= static_cast<int>(cy + r) + 1; ++y)
+        for (int x = static_cast<int>(cx - r * sx) - 1; x <= static_cast<int>(cx + r * sx) + 1; ++x)
+        {
+            const float dx = (x + 0.5f - cx) / sx, dy = y + 0.5f - cy, d = std::sqrt(dx * dx + dy * dy);
+            const float cov = std::clamp(0.5f - (d - r), 0.0f, 1.0f);
+            if (cov <= 0)
+                continue;
+            uint32_t col = gfx::mix(0xFFF1F3F5, 0xFF8D949B, std::clamp((dx + dy) / (4 * r) + 0.5f, 0.0f, 1.0f));
+            const float m = std::cos(2 * (std::atan2(dy, dx) - a0));
+            col = m > 0 ? gfx::mix(col, 0xFFFFFFFF, 0.42f * m) : gfx::mix(col, 0xFF000000, 0.34f * -m);
+            c.blend(x, y, col, static_cast<int>(cov * 255));
+        }
+    for (float f : {0.35f, 0.55f, 0.75f})
+        gfx::arc(c, cx, cy, r * f, 0.5f, 0, 2 * kPI - 0.001f, 0x12000000);
+    gfx::arc(c, cx, cy, r - 0.6f, 1.2f, 150 * kPI / 180, 330 * kPI / 180, 0x59000000);
+    gfx::arc(c, cx, cy, r - 0.6f, 1.2f, -30 * kPI / 180, 150 * kPI / 180, 0x1F000000);
+    gfx::arc(c, cx, cy, r - 1.4f, 1.2f, 190 * kPI / 180, 290 * kPI / 180, 0x8CFFFFFF);
+}
+
+// The white notch on a knob's skirt, at angle a.
+void notch(Canvas& c, float cx, float cy, float r0, float r1, float a, float width)
+{
+    const float sx = gfx::circleX();
+    gfx::capsule(c, cx + r0 * std::cos(a) * sx, cy + r0 * std::sin(a), cx + r1 * std::cos(a) * sx, cy + r1 * std::sin(a),
+                 width, kNotch);
+}
+
+// The WAVE selector's seven little icons, about 16 x 9, centred on (x, y).
+void waveIcon(Canvas& c, float x, float y, int k, uint32_t col)
+{
+    if (k == 0)
+    {
+        panel::text(c, "FM", x, y, 6.5f, col, 0.24f);
+        return;
+    }
+    const float s = gfx::circleX() * 0.62f, w = 26 * s, h = 14 * 0.62f, x0 = x - w / 2, y0 = y - h / 2, lw = 1.7f;
+    auto L = [&](float ax, float ay, float bx, float by) { gfx::capsule(c, x0 + ax * s, y0 + ay * 0.62f, x0 + bx * s, y0 + by * 0.62f, lw, col); };
     switch (k)
     {
-    case 0: // the letters FM, as smooth strokes (not pixels), two thirds of the icons' size
-    {
-        const float ox = x + 4.5f, oy = y + 2.5f, k = 0.67f;
-        auto st = [&](float x0, float y0, float x1, float y1) {
-            gfx::capsule(c, ox + x0 * k, oy + y0 * k, ox + x1 * k, oy + y1 * k, 2.0f, col);
-        };
-        st(2, 1, 2, 14), st(2, 1, 10, 1), st(2, 7.5f, 8.5f, 7.5f);                         // F
-        st(14, 14, 14, 1), st(14, 1, 19.5f, 10), st(19.5f, 10, 25, 1), st(25, 1, 25, 14); // M
-        break;
+    case 1: L(0, 14, 6, 0), L(6, 0, 13, 14), L(13, 14, 19, 0), L(19, 0, 26, 14); break;   // triangle + triangle
+    case 2: L(0, 14, 13, 0), L(13, 0, 13, 14), L(13, 14, 26, 0), L(26, 0, 26, 14); break; // saw + saw
+    case 3: L(0, 14, 0, 0), L(0, 0, 13, 0), L(13, 0, 13, 14), L(13, 14, 26, 14); break;   // square + square
+    case 4: L(0, 14, 0, 0), L(0, 0, 10, 0), L(10, 0, 10, 14), L(12, 14, 19, 0), L(19, 0, 26, 14); break;
+    case 5: L(0, 14, 0, 0), L(0, 0, 10, 0), L(10, 0, 10, 14), L(13, 14, 26, 0), L(26, 0, 26, 14); break;
+    default: L(0, 14, 13, 0), L(13, 0, 13, 14), L(13, 14, 19, 0), L(19, 0, 26, 14); break; // saw + triangle
     }
-    case 1: // triangle + triangle
-        ln(c, x, y + h, x + 6, y, col, 2), ln(c, x + 6, y, x + 13, y + h, col, 2);
-        ln(c, x + 13, y + h, x + 19, y, col, 2), ln(c, x + 19, y, x + 26, y + h, col, 2);
-        break;
-    case 2: // saw + saw
-        ln(c, x, y + h, x + 13, y, col, 2), ln(c, x + 13, y, x + 13, y + h, col, 2);
-        ln(c, x + 13, y + h, x + 26, y, col, 2), ln(c, x + 26, y, x + 26, y + h, col, 2);
-        break;
-    case 3: // square + square
-        ln(c, x, y + h, x, y, col, 2), ln(c, x, y, m, y, col, 2);
-        ln(c, m, y, m, y + h, col, 2), ln(c, m, y + h, x + w, y + h, col, 2);
-        break;
-    case 4: // square + triangle
-        ln(c, x, y + h, x, y, col, 2), ln(c, x, y, x + 10, y, col, 2), ln(c, x + 10, y, x + 10, y + h, col, 2);
-        ln(c, x + 12, y + h, x + 19, y, col, 2), ln(c, x + 19, y, x + 26, y + h, col, 2);
-        break;
-    case 5: // square + saw
-        ln(c, x, y + h, x, y, col, 2), ln(c, x, y, x + 10, y, col, 2), ln(c, x + 10, y, x + 10, y + h, col, 2);
-        ln(c, x + 13, y + h, x + 26, y, col, 2), ln(c, x + 26, y, x + 26, y + h, col, 2);
-        break;
-    default: // saw + triangle
-        ln(c, x, y + h, x + 13, y, col, 2), ln(c, x + 13, y, x + 13, y + h, col, 2);
-        ln(c, x + 13, y + h, x + 19, y, col, 2), ln(c, x + 19, y, x + 26, y + h, col, 2);
-        break;
-    }
+    (void)w;
+    (void)h;
+}
+float waveAngle(double pos) // the selector's angle for a WAVE position (0..6)
+{
+    return static_cast<float>(M_PI * 0.75 + M_PI * 1.5 * (pos + 0.5) / kWaveModes);
 }
 
-uint32_t mixColour(uint32_t a, uint32_t b, float t)
+// A cheap hash for the plate's grain.
+uint32_t grain(uint32_t x, uint32_t y)
 {
-    auto ch = [&](int sh) {
-        return static_cast<uint32_t>(((a >> sh) & 255) * (1.0f - t) + ((b >> sh) & 255) * t + 0.5f) << sh;
-    };
-    return 0xFF000000u | ch(16) | ch(8) | ch(0);
+    uint32_t h = x * 374761393u + y * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
 }
 
 // The modulator (0..2) a parameter belongs to, or -1.
@@ -217,29 +285,150 @@ void TajScreen::open(int width, int height)
     dy_[kWaveSel] = extra / 3;                                 // the selector and its label
     dy_[kResonKnob] = dy_[kAmpTKnob] = extra / 2;              // middle row
     dy_[kCutoffKnob] = dy_[kTuneKnob] = dy_[kFiltTKnob] = dy_[kEgToggle] = extra; // bottom row
-    trackH_ = 100 + extra;
+    const float sx = gfx::circleX();
     for (const auto& k : kKnobs)
     {
-        // The ring and the label. Neighbours' rectangles may overlap: each knob erases only its own shapes.
-        const int half = std::max(k.r + 5, tw(k.label, 2) / 2 + 3);
-        rect_[k.e] = {k.cx - half, (k.cy + dy_[k.e]) - k.r - 5, 2 * half, 2 * k.r + 10 + 20};
+        // What moves: the value line in the band and the notch on the skirt, both inside the band.
+        const int cy = k.cy + dy_[k.e], hw = static_cast<int>(std::ceil((k.r + 2) * sx));
+        rect_[k.e] = {k.cx - hw, cy - k.r - 2, 2 * hw + 1, 2 * k.r + 5};
     }
-    rect_[kWaveSel] = kWaveRect;
+    {
+        const int hw = static_cast<int>(std::ceil((kWaveSkirt + 1) * sx));
+        rect_[kWaveSel] = {kWaveCx - hw, wcy() - static_cast<int>(kWaveSkirt) - 1, 2 * hw + 1, 2 * static_cast<int>(kWaveSkirt) + 3};
+    }
+    waveTouch_ = kWaveRect;
+    waveTouch_.y += dy_[kWaveSel];
     rect_[kEgToggle] = kToggleRect;
     rect_[kEgToggle].y += dy_[kEgToggle];
-    rect_[kWaveSel].y += dy_[kWaveSel];
-    rect_[kDisplay] = kDisplayRect;
-    rect_[kTabs] = kTabsRect;
-    rect_[kSliders] = kSlidersRect;
-    rect_[kWaveLabel] = kWaveLabelRect;
-    rect_[kWaveLabel].y += dy_[kWaveSel];
-    rect_[kSliders].h += extra;
+    // The right half: the logo at the top, then the display, the keys and the sliders, spread over the height given.
+    logoY_ = 21;
+    const int dispY = 46 + extra * 4 / kExtraH, tabsY = 142 + extra * 8 / kExtraH;
+    sTop_ = 183 + extra * 8 / kExtraH;
+    sBot_ = 256 + extra * 12 / kExtraH;
+    sLabelY_ = sBot_ + 20;
+    rect_[kDisplay] = {kDisplayX, dispY, kDisplayW, kDisplayH};
+    rect_[kTabs] = {kRightX, tabsY, kRightW, kKeyH + 4};
+    rect_[kSliders] = {kRightX + 2, sTop_ - 14, kRightW - 4, sLabelY_ + 8 - (sTop_ - 14)};
+    rect_[kWaveLabel] = {}; // printed on the panel
     rect_[kLeftMark] = kLeftMarkRect;
     rect_[kRightMark] = kRightMarkRect;
+    renderBackground();
     valid_ = false;
     endDrag();
     synth_.suggestPage(remotePageIndex()); // the encoders follow the half shown as selected
     synth_.screenRendered();
+}
+
+// Everything that does not move, drawn once: the plate, the print, the knobs' bodies, the logo.
+void TajScreen::renderBackground()
+{
+    const int W = width_, H = height_;
+    bg_.assign(static_cast<size_t>(W) * static_cast<size_t>(H), 0xFF000000u);
+    Canvas c(bg_.data(), W, H, W);
+    const float sx = gfx::circleX();
+
+    // A matte, powder-coated plate: a little lighter at the top left, darker at the edges, with a fine grain.
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+        {
+            uint32_t col = gfx::mix(0xFF33373C, 0xFF272A2E, (x / float(W) + y / float(H)) * 0.5f);
+            const float dx = x - W * 0.45f, dy = y - H * 0.45f;
+            const float v = std::clamp((std::sqrt(dx * dx + dy * dy) - 80) / 480.0f, 0.0f, 1.0f) * 0.28f;
+            col = gfx::mix(col, 0xFF000000, v);
+            const int n = static_cast<int>(grain(x, y) & 15) - 8; // -8 .. 7
+            auto ch = [&](int sh) { return static_cast<uint32_t>(std::clamp(int((col >> sh) & 255) + n / 2, 0, 255)) << sh; };
+            bg_[static_cast<size_t>(y) * W + x] = 0xFF000000u | ch(16) | ch(8) | ch(0);
+        }
+    // Where the halves meet: a fine printed rule.
+    c.fill({488, 14, 1, H - 28}, 0xFF1C1E21);
+    // Black screws in the corners.
+    for (const auto& p : {std::pair{7, 8}, std::pair{773, 8}, std::pair{7, H - 8}, std::pair{773, H - 8}})
+    {
+        const float x = static_cast<float>(p.first), y = static_cast<float>(p.second);
+        gfx::shadow(c, x + 0.5f, y + 1.0f, 3.6f, 2, 0.6f);
+        gfx::disc(c, x, y, 3.6f, 0xFF1A1C1F);
+        gfx::disc(c, x - 0.9f * sx, y - 0.9f, 2.0f, 0x664A4E53);
+        gfx::capsule(c, x - 2.3f, y, x + 2.3f, y, 1.1f, 0xE6000000);
+        gfx::capsule(c, x, y - 2.3f, x, y + 2.3f, 1.1f, 0xE6000000);
+    }
+
+    // The knobs: band, scale, legends, label, then the skirt and cap.
+    for (const auto& k : kKnobs)
+    {
+        const float cx = static_cast<float>(k.cx), cy = static_cast<float>(k.cy + dy_[k.e]), r = static_cast<float>(k.r);
+        const uint32_t ink = k.lime ? kLime : kPrint;
+        const float bw = bandWidth(k);
+        if (k.big)
+            band(c, cx, cy, r + 4.5f, 1.6f, 0, 1, ink);
+        if (k.split)
+        {
+            band(c, cx, cy, r - bw / 2, bw, 0, 0.5f - 0.035f / (1.5f * kPI), ink);
+            band(c, cx, cy, r - bw / 2, bw, 0.5f + 0.035f / (1.5f * kPI), 1, ink);
+        }
+        else
+            band(c, cx, cy, r - bw / 2, bw, 0, 1, ink);
+        const float a0 = gfx::knobAngle(0), a1 = gfx::knobAngle(1);
+        const float ex0 = cx + std::cos(a0) * (r + 2) * sx, ey0 = cy + std::sin(a0) * (r + 2);
+        const float ex1 = cx + std::cos(a1) * (r + 2) * sx, ey1 = cy + std::sin(a1) * (r + 2);
+        auto small = [&](const char* t, float x, float y) { panel::text(c, t, x, y, 4.7f, ink, 0.26f); };
+        if (k.e == kCutoffKnob)
+            small("20", ex0 - 9 * sx, ey0 + 4), small("20K", ex1 + 10 * sx, ey1 + 4), small("750", cx, cy - r - 11);
+        if (k.e == kTuneKnob)
+            small("0", ex0 - 4 * sx, ey0 + 4), small("+2", ex1 + 6 * sx, ey1 + 4), small("+1", cx, cy - r - 7);
+        if (k.split)
+            small("-", ex0 - 3 * sx, ey0 + 3), small("+", ex1 + 3 * sx, ey1 + 3);
+        const float lw = panel::textWidth(k.label, 8.3f);
+        panel::text(c, k.label, std::max(cx, lw / 2 + 5), cy + r + 13, 8.3f, ink);
+        const float sk = skirtRadius(k);
+        skirt(c, cx, cy, sk);
+        machinedCap(c, cx, cy, sk * kCapShare);
+    }
+
+    // WAVE: seven printed segments, the icons outside them, the big knob, the label.
+    {
+        const float cx = kWaveCx, cy = static_cast<float>(wcy());
+        for (int i = 0; i < kWaveModes; ++i)
+        {
+            band(c, cx, cy, kWaveBand, kWaveBandW, i / float(kWaveModes) + 0.006f, (i + 1) / float(kWaveModes) - 0.006f, kLime);
+            const float a = waveAngle(i);
+            waveIcon(c, cx + std::cos(a) * kWaveIconR * sx, cy + std::sin(a) * kWaveIconR, i, kLime);
+        }
+        skirt(c, cx, cy, kWaveSkirt);
+        machinedCap(c, cx, cy, kWaveCap);
+        panel::text(c, "WAVE", cx, cy + 62, 8.3f, kLime);
+    }
+
+    // The F / A switch's letters.
+    {
+        const Rect& t = rect_[kEgToggle];
+        panel::text(c, "F", t.x + 24.0f, t.y + 16.0f, 8.3f, kPrint);
+        panel::text(c, "A", t.x + 24.0f, t.y + 44.0f, 8.3f, kPrint);
+    }
+
+    // The logo: wide square letters, solid at the top and striped below, and a brush-script line under them.
+    {
+        const float lh = 19, ly = static_cast<float>(logoY_);
+        panel::Stripes st;
+        st.from = ly + 1.2f;
+        panel::text(c, "TAJFUN", kLogoCx, ly, lh, kLime, 0.30f, 1.6f, &st);
+        // The script line: an outline in black, then the letters, squeezed like everything round.
+        const int w = static_cast<int>(subtitle::kWidth * sx + 0.5f);
+        const int x0 = static_cast<int>(kLogoCx - w / 2.0f + 14 * sx), y0 = static_cast<int>(ly + lh / 2 + 11) - subtitle::kBaseline;
+        for (int y = 0; y < subtitle::kHeight; ++y)
+            for (int x = 0; x < w; ++x)
+            {
+                const float fx = x / sx;
+                const int i0 = std::min(static_cast<int>(fx), subtitle::kWidth - 1), i1 = std::min(i0 + 1, subtitle::kWidth - 1);
+                const float f = fx - i0;
+                auto at = [&](const uint8_t* m) { return m[y * subtitle::kWidth + i0] * (1 - f) + m[y * subtitle::kWidth + i1] * f; };
+                c.blend(x0 + x, y0 + y, 0xFF000000, static_cast<int>(at(subtitle::kOutline) * 0.55f));
+                c.blend(x0 + x, y0 + y, kPrint, static_cast<int>(at(subtitle::kFill)));
+            }
+    }
+
+    // A shadow under the display's glass.
+    const Rect& d = rect_[kDisplay];
+    gfx::roundRect(c, d.x - 2.0f, d.y + 4.0f, d.w + 4.0f, d.h - 8.0f, 2, 0x99000000);
 }
 
 int TajScreen::selectedStep(int m) const
@@ -338,12 +527,9 @@ int TajScreen::sliders(Slider* out) const
     }
 }
 
-Rect TajScreen::sliderTrack(int i, int count) const
+int TajScreen::sliderX(int i, int count) const
 {
-    const Rect& r = rect_[kSliders];
-    const int colW = r.w / count;
-    const int cx = r.x + colW * i + colW / 2;
-    return {cx - 16, r.y + 8, 32, trackH_ + 4}; // the touch column of one slider (the track is its middle)
+    return kSliderCx + static_cast<int>(std::lround((i - (count - 1) / 2.0) * kSliderGap));
 }
 
 double TajScreen::normal(clap_id id) const
@@ -474,9 +660,7 @@ uint32_t TajScreen::paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, ui
     if (full)
     {
         c.setClip({0, 0, c.width(), c.height()});
-        c.fill({0, 0, c.width(), c.height()}, kGround);
-        c.fill({0, 0, 486, c.height()}, kPanel);
-        c.fill({490, 0, kBaseW - 490, c.height()}, kPanel);
+        c.copyFrom(bg_.data(), width_, {0, 0, c.width(), c.height()});
     }
     Rect painted[kElements];
     uint32_t count = 0;
@@ -518,34 +702,29 @@ uint32_t TajScreen::paint(Canvas& c, bool full, sixteen_screen_rect_t* dirty, ui
     return count;
 }
 
-void TajScreen::drawKnob(Canvas& c, Element e, clap_id id, const char* label, bool bipolar, uint32_t colour)
+void TajScreen::drawKnob(Canvas& c, Element e, clap_id id, bool bipolar)
 {
     for (const auto& k : kKnobs)
     {
         if (k.e != e)
             continue;
-        const double v = normal(id);
-        const int ring = k.r;
-        const int lw = tw(label, 2);
-        gfx::disc(c, k.cx, (k.cy + dy_[k.e]), ring + 5, kPanel); // erase our own ring and cap, and nothing around them
-        c.fill({k.cx - lw / 2 - 2, (k.cy + dy_[k.e]) + ring + 4, lw + 4, 17}, kPanel);
-        arc(c, k.cx, (k.cy + dy_[k.e]), ring, 0, 1, kUnlit, 7);
+        const float v = static_cast<float>(normal(id));
+        const float cx = static_cast<float>(k.cx), cy = static_cast<float>(k.cy + dy_[k.e]);
+        const float bw = bandWidth(k), sk = skirtRadius(k);
+        // The value as a white line along the band (from the middle on a bipolar knob), and the notch.
+        const uint32_t line = dragId_ == id ? 0xFFFFFFFF : 0xD9FFFFFF;
         if (bipolar)
-            arc(c, k.cx, (k.cy + dy_[k.e]), ring, std::min(v, 0.5), std::max(v, 0.5), colour, 7);
-        else if (v > 0.001)
-            arc(c, k.cx, (k.cy + dy_[k.e]), ring, 0, v, colour, 7);
-        cap(c, k.cx, (k.cy + dy_[k.e]), ring - 8, v);
-        if (dragId_ == id)
-            c.outline({k.cx - ring - 6, (k.cy + dy_[k.e]) - ring - 6, 2 * ring + 12, 2 * ring + 12}, kWell, 1);
-        centred(c, k.cx, (k.cy + dy_[k.e]) + ring + 5, label, 2, colour);
+            band(c, cx, cy, k.r - bw / 2, 2.6f, std::min(v, 0.5f), std::max(v, 0.5f), line);
+        else
+            band(c, cx, cy, k.r - bw / 2, 2.6f, 0, v, line);
+        notch(c, cx, cy, sk * kCapShare + 2.0f, sk - 2.2f, gfx::knobAngle(v), std::max(2.0f, sk * 0.09f));
     }
 }
 
 void TajScreen::draw(Canvas& c, Element e)
 {
     const Rect r = rect_[e];
-    if (e >= kEgToggle && e != kWaveLabel) // elements with a panel of their own; knobs and WAVE erase just themselves
-        c.fill(r, kPanel);
+    c.copyFrom(bg_.data(), width_, r); // everything printed under the element; then what moves
     char a[96], b[48];
     auto text = [&](clap_id id, char* out, uint32_t size) {
         const uint32_t i = tajIndex(id);
@@ -563,59 +742,41 @@ void TajScreen::draw(Canvas& c, Element e)
     for (const auto& k : kKnobs)
         if (k.e == e)
         {
-            drawKnob(c, e, k.id, k.label, k.bipolar, k.lime ? kLime : kSky);
+            drawKnob(c, e, k.id, k.bipolar);
             return;
         }
     switch (e)
     {
     case kWaveSel:
     {
-        // WAVE fades between positions: each segment (and icon) is lit as much as its position sounds.
+        // WAVE fades between positions: the notch points between two icons while it does.
         const double pos = synth_.value(tajIndex(kWave));
-        auto weight = [&](int i) { return static_cast<float>(std::max(0.0, 1.0 - std::fabs(pos - i))); };
-        gfx::disc(c, kWaveCx, wcy(), kWaveR + 8, kPanel); // erase only the ring, the cap and the icons
-        for (int i = 0; i < kWaveModes; ++i)
-        {
-            const double ang = M_PI * 0.75 + M_PI * 1.5 * (i + 0.5) / kWaveModes;
-            c.fill({kWaveCx + static_cast<int>((kWaveR + 24) * std::cos(ang) * gfx::circleX()) - 15,
-                    wcy() + static_cast<int>((kWaveR + 22) * std::sin(ang)) - 9, 31, 19},
-                   kPanel);
-        }
-        for (int i = 0; i < kWaveModes; ++i)
-        {
-            const double t0 = static_cast<double>(i) / kWaveModes + 0.012, t1 = static_cast<double>(i + 1) / kWaveModes - 0.012;
-            const uint32_t ring = mixColour(kWell, kLime, weight(i));
-            arc(c, kWaveCx, wcy(), kWaveR, t0, t1, ring, 12);
-            arc(c, kWaveCx, wcy(), kWaveR - 5, t0, t1, ring, 4);
-            const double ang = M_PI * 0.75 + M_PI * 1.5 * (i + 0.5) / kWaveModes;
-            waveIcon(c, kWaveCx + static_cast<int>((kWaveR + 24) * std::cos(ang) * gfx::circleX()) - 13,
-                     wcy() + static_cast<int>((kWaveR + 22) * std::sin(ang)) - 7, i, mixColour(kDim, kLime, weight(i)));
-        }
-        gfx::disc(c, kWaveCx, wcy(), kWaveR - 14, kCapRim);
-        gfx::disc(c, kWaveCx, wcy(), kWaveR - 19, kCap);
-        gfx::disc(c, kWaveCx - 8 * gfx::circleX(), wcy() - 8, (kWaveR - 19) / 2.0f, kCapHi);
-        const double ang = M_PI * 0.75 + M_PI * 1.5 * (pos + 0.5) / kWaveModes;
-        gfx::capsule(c, kWaveCx + 10 * std::cos(ang) * gfx::circleX(), wcy() + 10 * std::sin(ang),
-                     kWaveCx + (kWaveR - 23) * std::cos(ang) * gfx::circleX(),
-                     wcy() + (kWaveR - 23) * std::sin(ang), 4.0f, kPointer);
+        notch(c, kWaveCx, static_cast<float>(wcy()), kWaveCap + 2.5f, kWaveSkirt - 2.5f, waveAngle(pos), dragWave_ ? 3.6f : 3.2f);
         break;
     }
     case kWaveLabel:
-        c.fill({kWaveCx - tw("WAVE", 2) / 2 - 3, wcy() + kWaveR - 4, tw("WAVE", 2) + 6, 18}, kPanel);
-        // Just under the selector's cap, close as the other knobs' labels sit to theirs.
-        centred(c, kWaveCx, wcy() + kWaveR - 3, "WAVE", 2, kLime);
-        break;
+        break; // printed on the panel
     case kLeftMark:
     case kRightMark:
         if ((e == kLeftMark) == (section_ == kLeft))
-            gfx::capsule(c, r.x + 14.0f, r.y + 2.0f, r.x + r.w - 14.0f, r.y + 2.0f, 4.0f, kInk);
+            gfx::capsule(c, r.x + 16.0f, r.y + 2.0f, r.x + r.w - 16.0f, r.y + 2.0f, 2.5f, 0xE6FFFFFF);
         break;
     case kEgToggle:
     {
-        gfx::disc(c, r.x + 8.5f, r.y + 16.5f, 7, editAmp_ ? kUnlit : kSky);
-        c.text(r.x + 20, r.y + 10, "F", 2, editAmp_ ? kDim : kInk);
-        gfx::disc(c, r.x + 8.5f, r.y + 44.5f, 7, editAmp_ ? kSky : kUnlit);
-        c.text(r.x + 20, r.y + 38, "A", 2, editAmp_ ? kInk : kDim);
+        // Two lights: a ring when off, lit and glowing when on.
+        for (int i = 0; i < 2; ++i)
+        {
+            const bool on = (i == 1) == editAmp_;
+            const float x = r.x + 10.0f, y = r.y + 16.0f + 28.0f * i;
+            if (on)
+            {
+                glow(c, x, y, 12, kSky, 0.5f);
+                gfx::disc(c, x, y, 5, kPrint);
+                gfx::disc(c, x - 1.3f * gfx::circleX(), y - 1.5f, 1.6f, 0x99FFFFFF);
+            }
+            else
+                gfx::arc(c, x, y, 4.4f, 1.6f, 0, 2 * kPI - 0.001f, kPrint);
+        }
         break;
     }
     case kDisplay:
@@ -765,58 +926,102 @@ void TajScreen::draw(Canvas& c, Element e)
         }
         if (synth_.gate())
             gfx::disc(c, r.x + r.w - 13.5f, r.y + r.h - 19.5f, 5, kLime); // a note is held
+        // The glass: a faint reflection across the top left.
+        const float gw = r.w * 0.4f, gh = static_cast<float>(r.h), g2 = gw * gw + gh * gh;
+        for (int y = r.y + 6; y < r.y + r.h - 6; ++y)
+            for (int x = r.x; x < r.x + r.w; ++x)
+            {
+                const float px = static_cast<float>(x - r.x), py = static_cast<float>(y - r.y);
+                if (px > r.w * 0.5f - py / r.h * r.w * 0.22f)
+                    break;
+                const float t = (px * gw + py * gh) / g2;
+                if (t < 1)
+                    c.blend(x, y, 0xFFFFFFFF, static_cast<int>(20 * (1 - t)));
+            }
         break;
     }
     case kTabs:
     {
+        // Grey rubber keys like the panel's buttons; the chosen one lit lime.
         const int current = page_ == kPgFx ? kPgFx + fxSlot_ : page_;
+        const float kw = keyWidth();
         for (int i = 0; i < kTabCount; ++i)
         {
-            const int x0 = r.x + i * r.w / kTabCount, x1 = r.x + (i + 1) * r.w / kTabCount - 1;
-            const Rect t = {x0, r.y, x1 - x0, r.h};
+            const float x = r.x + i * (kw + kTabGap), y = r.y + 2.0f;
             const bool on = i == current;
-            c.fill(t, on ? kLime : kUnlit);
+            if (on)
+                gfx::roundRect(c, x - 2, y - 2, kw + 3, kKeyH + 4.0f, 6, 0x1FC6E05A);
+            gfx::roundRect(c, x + 0.5f, y + 2, kw - 1, static_cast<float>(kKeyH), 4, 0x8C000000);
+            gfx::roundRectV(c, x + 0.5f, y, kw - 1, static_cast<float>(kKeyH), 4, on ? 0xFFD6E97C : 0xFFB9BDC1,
+                            on ? 0xFF9FBD38 : 0xFF8B9095);
+            gfx::roundRectV(c, x + 1.5f, y + 1, kw - 3, kKeyH * 0.5f, 3, 0x38FFFFFF, 0x00FFFFFF);
             const int w = Canvas::textColumnsWidth(kTabNames[i], kTabCols, 1);
-            c.textColumns(t.x + (t.w - w + 1) / 2, t.y + 7, kTabNames[i], kTabCols, 2, 1, on ? kScreen : kDim);
+            c.textColumns(static_cast<int>(std::lround(x + (kw - w) / 2)), static_cast<int>(y) + (kKeyH - 14) / 2,
+                          kTabNames[i], kTabCols, 2, 1, kKeyInk);
         }
         break;
     }
     case kSliders:
     {
+        // Thin black slots over printed stripes; black caps with a red bar across.
         Slider s[6];
         const int n = sliders(s);
+        const int xl = sliderX(0, n) - 13, xr = sliderX(n - 1, n) + 13;
+        if (! kLadderSliders)
+        {
+            for (int y = sBot_ - 33; y < sBot_; y += 3)
+                for (int x = xl; x < xr; ++x)
+                    c.blend(x, y, kPrint, 115);
+            c.fill({xl, sBot_ + 2, xr - xl, 1}, kPrint);
+            for (int x = xl; x < xr; ++x)
+                c.blend(x, sBot_ + 3, kPrint, 150);
+        }
         for (int i = 0; i < n; ++i)
         {
-            const Rect col = sliderTrack(i, n);
-            const int cx = col.x + col.w / 2, top = col.y + 2, h = trackH_;
-            if (! std::strcmp(s[i].label, "-"))
-            {
-                // A parameter this algorithm does not use (Ping Pong has one time for both sides, the phaser three
-                // controls): an empty, dim track, and no handle to drag.
-                c.fill({cx - 1, top, 2, h}, kUnlit);
+            const float sx = static_cast<float>(sliderX(i, n));
+            const float top = static_cast<float>(sTop_), bot = static_cast<float>(sBot_);
+            const bool unused = ! std::strcmp(s[i].label, "-");
+            // A parameter this algorithm does not use (Ping Pong has one time for both sides, the phaser three
+            // controls): an empty, dim slot, and no cap to drag.
+            gfx::roundRect(c, sx - 3, top - 8.5f, 6, bot - top + 15, 2.5f, 0x14FFFFFF);
+            gfx::roundRect(c, sx - 2.5f, top - 8, 5, bot - top + 14, 2, unused ? 0x73050508 : 0xFF050508);
+            if (unused)
                 continue;
-            }
             const double v = normal(s[i].id);
             const bool lit = dragId_ == s[i].id || focus_ == s[i].id;
-            c.fill({cx - 3, top, 6, h}, kTrack);
-            const ParamInfo& p = synth_.param(tajIndex(s[i].id));
-            const int fxType =
-                s[i].id > kFx3Type ? static_cast<int>(synth_.value(tajIndex(kFx3Type)) + 0.5)
-                                   : static_cast<int>(synth_.value(tajIndex(kFx2Type)) + 0.5);
-            if (p.min < 0 || fxBipolar(s[i].id, fxType)) // bipolar: the ladder grows from the middle
+            const float yv = bot - static_cast<float>((bot - top) * v);
+            if (kLadderSliders)
+                for (float yy = bot; yy >= top; yy -= 4)
+                {
+                    const bool on = yy >= yv + 9;
+                    for (float lx : {sx - 13, sx + 4})
+                    {
+                        if (on && lit)
+                            gfx::roundRect(c, lx - 1.5f, yy - 3, 12, 6, 2, 0x296FB6F0);
+                        if (on)
+                            gfx::roundRectV(c, lx, yy - 1.2f, 9, 2.4f, 0.8f, lit ? 0xFFFFFFFF : 0xFFC3CAD0, lit ? kSky : 0xFF9AA3AB);
+                        else
+                            gfx::roundRect(c, lx, yy - 1.2f, 9, 2.4f, 0.8f, 0xFF1F2124);
+                    }
+                }
+            const float cw = 24, ch = 12, x0 = sx - cw / 2, y0 = yv - ch / 2;
+            gfx::roundRect(c, x0 + 1, y0 + 3, cw, ch, 2, 0x99000000);
+            gfx::roundRect(c, x0, y0, cw, ch, 2, 0xFF3A3E43);
+            gfx::roundRectV(c, x0 + 0.5f, y0 + 0.5f, cw - 1, ch - 1, 1.8f, 0xFF2A2D31, 0xFF060607);
+            gfx::capsule(c, x0 + 2, y0 + 1.5f, x0 + cw - 2, y0 + 1.5f, 1, 0x29FFFFFF);
+            if (kLadderSliders)
             {
-                const int mid = top + h / 2, y = top + h - static_cast<int>(h * v);
-                for (int yy = std::min(mid, y); yy <= std::max(mid, y); yy += 6)
-                    c.fill({cx - 15, yy, 30, 2}, lit ? kSky : kUnlit);
+                gfx::capsule(c, x0 + 3, yv, x0 + cw - 3, yv, 2.2f, lit ? kSky : 0xFFF5F7F9);
+                continue;
             }
-            else
-                for (int yy = top + h - 4; yy > top + h - static_cast<int>(h * v); yy -= 6)
-                    c.fill({cx - 15, yy, 30, 2}, lit ? kSky : kUnlit);
-            const int ky = top + h - static_cast<int>(h * v);
-            c.fill({cx - 13, ky - 8, 26, 16}, kCapRim);
-            c.fill({cx - 13, ky - 1, 26, 3}, kInk);
-            centred(c, cx, top + h + 12, s[i].label, 2, lit ? kSky : kDim);
+            gfx::roundRect(c, sx - 10, yv - 2.8f, 20, 5.6f, 1.5f, 0xD9000000);
+            gfx::roundRectV(c, sx - 9, yv - 1.8f, 18, 3.6f, 1.2f, lit ? 0xFFFFB09A : 0xFFFF7A5E, lit ? 0xFFD02414 : 0xFFA1140C);
+            gfx::capsule(c, sx - 7, yv - 1.0f, sx + 7, yv - 1.0f, 0.8f, 0x8CFFE6D9);
         }
+        for (int i = 0; i < n; ++i)
+            if (std::strcmp(s[i].label, "-") != 0)
+                panel::text(c, s[i].label, static_cast<float>(sliderX(i, n)), static_cast<float>(sLabelY_), 7.6f,
+                            dragId_ == s[i].id || focus_ == s[i].id ? kInk : kPrint);
         break;
     }
     default:
@@ -830,10 +1035,10 @@ double TajScreen::waveAt(int32_t x, int32_t y, bool* onIcon) const
 {
     const double dx = (x - kWaveCx) / gfx::circleX(), dy = y - wcy();
     const double d = std::sqrt(dx * dx + dy * dy);
-    if (d > kWaveR + 40)
+    if (d > kWaveIconR + 22)
         return -1;
     if (onIcon)
-        *onIcon = d > kWaveR + 8;
+        *onIcon = d > kWaveBand + kWaveBandW / 2 + 3;
     double ang = std::atan2(dy, dx) - M_PI * 0.75; // 0 at the selector's start
     while (ang < 0)
         ang += 2 * M_PI;
@@ -858,9 +1063,7 @@ void TajScreen::beginDrag(clap_id id, int32_t x, int32_t y, bool absolute)
         for (int i = 0; i < n; ++i)
             if (s[i].id == id)
             {
-                const Rect col = sliderTrack(i, n);
-                const double v = 1.0 - double(y - col.y - 2) / double(trackH_);
-                setNormal(id, v, PluginBase::Gesture::Begin);
+                setNormal(id, double(sBot_ - y) / double(sBot_ - sTop_), PluginBase::Gesture::Begin);
                 return;
             }
     }
@@ -884,7 +1087,7 @@ void TajScreen::dragTo(int32_t x, int32_t y)
         const int n = sliders(s);
         for (int i = 0; i < n; ++i)
             if (s[i].id == dragId_)
-                setNormal(dragId_, 1.0 - double(y - sliderTrack(i, n).y - 2) / double(trackH_), PluginBase::Gesture::None);
+                setNormal(dragId_, double(sBot_ - y) / double(sBot_ - sTop_), PluginBase::Gesture::None);
         return;
     }
     // A knob: up turns it up, 160 pixels for the whole range.
@@ -936,7 +1139,7 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
     for (const auto& k : kKnobs)
     {
         const int dx = static_cast<int>((x - k.cx) / gfx::circleX()), dy = y - (k.cy + dy_[k.e]), d = dx * dx + dy * dy;
-        const int lw = tw(k.label, 2);
+        const int lw = static_cast<int>(panel::textWidth(k.label, 8.3f));
         const bool onLabel = std::abs(dx) <= lw / 2 + 4 && dy >= k.r && dy <= k.r + 22;
         if ((d <= (k.r + 10) * (k.r + 10) || onLabel) && d < bestD)
             best = &k, bestD = d;
@@ -946,7 +1149,7 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
         beginDrag(best->id, x, y, false);
         return true;
     }
-    if (rect_[kWaveSel].contains(x, y))
+    if (waveTouch_.contains(x, y))
     {
         bool onIcon = false;
         double w = waveAt(x, y, &onIcon);
@@ -967,7 +1170,7 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
     }
     if (rect_[kTabs].contains(x, y))
     {
-        const int i = std::clamp((x - rect_[kTabs].x) * kTabCount / rect_[kTabs].w, 0, kTabCount - 1);
+        const int i = std::clamp(static_cast<int>((x - rect_[kTabs].x) / (keyWidth() + kTabGap)), 0, kTabCount - 1);
         if (i >= kPgFx)
             fxSlot_ = i - kPgFx;
         showPage(static_cast<Page>(std::min(i, static_cast<int>(kPgFx))));
@@ -1040,8 +1243,7 @@ bool TajScreen::touch(int32_t phase, int32_t x, int32_t y)
     {
         Slider s[6];
         const int n = sliders(s);
-        const int colW = rect_[kSliders].w / n;
-        const int i = std::clamp((x - rect_[kSliders].x) / colW, 0, n - 1);
+        const int i = std::clamp(static_cast<int>(std::lround((x - kSliderCx) / double(kSliderGap) + (n - 1) / 2.0)), 0, n - 1);
         if (! std::strcmp(s[i].label, "-"))
             return true; // unused here: nothing to move
         beginDrag(s[i].id, x, y, true);

@@ -17,6 +17,12 @@ int coverage(float d) // d: signed distance from the edge, negative inside
     const float a = 0.5f - d;
     return a <= 0 ? 0 : a >= 1 ? 255 : static_cast<int>(a * 255.0f + 0.5f);
 }
+// A colour's alpha (0xAA in 0xAARRGGBB) scales its coverage: translucent shapes blend over what is there.
+int alphaOf(int cov, uint32_t argb)
+{
+    const uint32_t a = argb >> 24;
+    return a >= 255 ? cov : static_cast<int>((cov * a + 127) / 255);
+}
 
 // The pixel box around a shape, clipped.
 struct Box
@@ -55,7 +61,7 @@ void disc(Canvas& c, float cx, float cy, float r, uint32_t argb)
         for (int x = b.x0; x <= b.x1; ++x)
         {
             const float dx = (x + 0.5f - cx) / gSx, dy = y + 0.5f - cy;
-            c.blend(x, y, argb, coverage((std::sqrt(dx * dx + dy * dy) - r) * k));
+            c.blend(x, y, argb, alphaOf(coverage((std::sqrt(dx * dx + dy * dy) - r) * k), argb));
         }
 }
 
@@ -93,7 +99,7 @@ void arc(Canvas& c, float cx, float cy, float r, float width, float a0, float a1
                 const float past = std::min(ang - span, kTwoPi - ang) * dist;
                 d = std::max(std::fabs(dist - r) - half, past);
             }
-            c.blend(x, y, argb, coverage(d * k));
+            c.blend(x, y, argb, alphaOf(coverage(d * k), argb));
         }
 }
 
@@ -108,7 +114,7 @@ void capsule(Canvas& c, float x0, float y0, float x1, float y1, float width, uin
         {
             const float px = x + 0.5f - x0, py = y + 0.5f - y0;
             const float t = len2 > 0 ? std::clamp((px * vx + py * vy) / len2, 0.0f, 1.0f) : 0.0f;
-            c.blend(x, y, argb, coverage(std::hypot(px - vx * t, py - vy * t) - half));
+            c.blend(x, y, argb, alphaOf(coverage(std::hypot(px - vx * t, py - vy * t) - half), argb));
         }
 }
 
@@ -123,8 +129,48 @@ void roundRect(Canvas& c, float x, float y, float w, float h, float radius, uint
             const float qx = std::fabs(px + 0.5f - cx) - hx, qy = std::fabs(py + 0.5f - cy) - hy;
             const float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
             const float d = std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f) - radius;
-            c.blend(px, py, argb, coverage(d));
+            c.blend(px, py, argb, alphaOf(coverage(d), argb));
         }
+}
+
+void roundRectV(Canvas& c, float x, float y, float w, float h, float radius, uint32_t top, uint32_t bottom)
+{
+    radius = std::min(radius, std::min(w, h) * 0.5f);
+    const Box b = box(c, x, y, x + w, y + h);
+    const float cx = x + w * 0.5f, cy = y + h * 0.5f, hx = w * 0.5f - radius, hy = h * 0.5f - radius;
+    for (int py = b.y0; py <= b.y1; ++py)
+    {
+        const uint32_t col = mix(top, bottom, std::clamp((py + 0.5f - y) / h, 0.0f, 1.0f));
+        for (int px = b.x0; px <= b.x1; ++px)
+        {
+            const float qx = std::fabs(px + 0.5f - cx) - hx, qy = std::fabs(py + 0.5f - cy) - hy;
+            const float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
+            const float d = std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f) - radius;
+            c.blend(px, py, col, alphaOf(coverage(d), col));
+        }
+    }
+}
+
+void shadow(Canvas& c, float cx, float cy, float r, float spread, float alpha)
+{
+    const float outer = r + spread;
+    const Box b = box(c, cx - outer * gSx, cy - outer, cx + outer * gSx, cy + outer);
+    for (int y = b.y0; y <= b.y1; ++y)
+        for (int x = b.x0; x <= b.x1; ++x)
+        {
+            const float dx = (x + 0.5f - cx) / gSx, dy = y + 0.5f - cy;
+            const float t = (std::sqrt(dx * dx + dy * dy) - (r - spread)) / (2 * spread); // 0 inside .. 1 at the edge
+            const float a = alpha * (1.0f - std::clamp(t, 0.0f, 1.0f));
+            c.blend(x, y, 0xFF000000u, static_cast<int>(a * 255.0f + 0.5f));
+        }
+}
+
+uint32_t mix(uint32_t a, uint32_t b, float t)
+{
+    auto ch = [&](int sh) {
+        return static_cast<uint32_t>(((a >> sh) & 255) * (1.0f - t) + ((b >> sh) & 255) * t + 0.5f) << sh;
+    };
+    return ch(24) | ch(16) | ch(8) | ch(0);
 }
 
 } // namespace tpl::gfx

@@ -8,6 +8,7 @@ Tajfun's own code is under the MIT licence in `LICENSE`. These parts come from e
 | CLAP 1.2.9 headers | `external/clap/`, [free-audio/clap](https://github.com/free-audio/clap) | MIT, Alexandre Bique (`external/clap/LICENSE`) |
 | `org.sixteen.screen` header `sixteen/screen.h` | `external/sp16plugins/`, from freesp16's plug-in SDK | MIT, technopop and the freesp16 contributors (`external/sp16plugins/MIT-freesp16-sdk.txt`) |
 | `sixteen/screen-v1.h` | `external/sp16plugins/` | MIT, under the sp16plugins notice |
+| The logo's script line, drawn from the Mr Dafoe font (by Sudtipos) | `src/subtitle.h`, made by `tools/make-subtitle.py` | SIL Open Font License 1.1 (only a picture of two words is carried, not the font) |
 
 All of them are compiled into `tajfun.clap`; the release ZIP carries their notices in `PluginDocs/Tajfun-docs/LICENSES.txt`.
 

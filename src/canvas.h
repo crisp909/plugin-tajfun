@@ -49,6 +49,8 @@ class Canvas
         d = 0xFF000000u | (r << 16) | (g << 8) | bl;
     }
     const Rect& clip() const { return clip_; }
+    // Copies the rectangle r from an image of the same size (rows srcStride pixels apart), inside the clip.
+    void copyFrom(const uint32_t* src, int srcStride, const Rect& r);
     // Text in the template's own 5 x 7 pixel font, each font pixel drawn as scale x scale. Returns the x after it.
     int text(int x, int y, const char* s, int scale, uint32_t argb);
     // Text with each of the font's five columns given its own width in pixels (rows rowScale high), for labels

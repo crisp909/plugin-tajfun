@@ -10,6 +10,8 @@
 namespace tpl::gfx
 {
 
+// Colours are 0xAARRGGBB; an alpha below 0xFF draws the shape translucent.
+
 // The shape of a screen pixel: width / height. Round shapes are drawn this much narrower so they look round on a
 // panel whose pixels are wider than tall (the SP-16's is, by about 6 %). 1 = square pixels.
 void setPixelAspect(float widthOverHeight);
@@ -22,6 +24,12 @@ void disc(Canvas& c, float cx, float cy, float r, uint32_t argb);
 void arc(Canvas& c, float cx, float cy, float r, float width, float a0, float a1, uint32_t argb, bool roundEnds = true);
 void capsule(Canvas& c, float x0, float y0, float x1, float y1, float width, uint32_t argb);
 void roundRect(Canvas& c, float x, float y, float w, float h, float radius, uint32_t argb);
+// A rounded rectangle shaded from `top` to `bottom`.
+void roundRectV(Canvas& c, float x, float y, float w, float h, float radius, uint32_t top, uint32_t bottom);
+// A soft round shadow: alpha (0..1) black inside r - spread, fading to nothing at r + spread.
+void shadow(Canvas& c, float cx, float cy, float r, float spread, float alpha);
+// Each channel (alpha too) mixed from a to b by t.
+uint32_t mix(uint32_t a, uint32_t b, float t);
 
 
 // The knob scale: 270 degrees from bottom left, clockwise.

@@ -11,6 +11,7 @@
 #include "tajfun_fx.h"
 
 #include <sixteen/screen-v1.h>
+#include <vector>
 
 namespace tpl
 {
@@ -241,7 +242,9 @@ class TajScreen
     int sliders(Slider* out) const; // the sliders of the current page
     uint64_t signature(Element e) const;
     void draw(Canvas& c, Element e);
-    void drawKnob(Canvas& c, Element e, clap_id id, const char* label, bool bipolar, uint32_t colour);
+    void drawKnob(Canvas& c, Element e, clap_id id, bool bipolar);
+    void renderBackground(); // everything printed on the panel, and the knobs' bodies, into bg_
+    int sliderX(int i, int count) const;
     void beginDrag(clap_id id, int32_t x, int32_t y, bool absolute);
     void dragTo(int32_t x, int32_t y);
     void endDrag();
@@ -262,7 +265,10 @@ class TajScreen
     uint64_t shown_[kElements] = {};
     bool valid_ = false;
     int dy_[kElements] = {}; // how far each element moves down on a canvas taller than 285
-    int trackH_ = 100;       // the sliders' travel
+    std::vector<uint32_t> bg_; // the panel without anything that moves: elements repaint over a copy of it
+    Rect waveTouch_;           // where a touch works the WAVE selector (its icons included)
+    int sTop_ = 191, sBot_ = 268, sLabelY_ = 288; // the sliders' travel (top and bottom y) and labels
+    int logoY_ = 21;
     Page page_ = kPgEnv;
     Section section_ = kLeft;
     bool editAmp_ = true;
